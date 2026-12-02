@@ -283,7 +283,7 @@ function shell(page) {
   return h("div", { class: "shell" },
     h("nav", { class: "side", "aria-label": "Main" },
       h("a", { class: "brand", href: "#/" }, brandMark(), "concord"),
-      h("div", { class: "nav-group" },
+      h("div", { class: "nav-group spaces" },
         h("div", { class: "nav-label" }, "Namespaces"),
         navItem("#/", "layers", "All namespaces", !first || first === "namespaces"),
         me.namespaces.map((n) => navItem(`#/ns/${enc(n.id)}`, "chevron-right", n.name, first === "ns" && a === n.id))),
@@ -1813,6 +1813,30 @@ function channelDialog(ns, bots, events) {
 
 const SECRET_STATUS = { pending: "waiting", applied: "written", rejected: "rejected", expired: "expired", failed: "failed", conflict: "changed meanwhile" };
 
+// Who sets things up in a namespace, for people who cannot: its admins by name.
+function adminsOf(plan) {
+  const names = plan.team.filter((m) => m.role === "admin").map((m) => m.display_name);
+  return names.length ? `a namespace admin (${names.join(", ")}) or a hub admin` : "a hub admin";
+}
+
+// Secrets tab for members: what their models may reach, or why nothing yet.
+function openToYou(d, plan) {
+  const open = d.open_to_you || [];
+  const yes = (b) => h("td", { class: b ? "ok" : "dim" }, b ? "yes" : "no");
+  return h("section", { class: "section" }, sectionHead("Open to your models"),
+    !d.vault_connected
+      ? h("div", { class: "empty" }, `No vault is connected to this namespace yet. ${cap(adminsOf(plan))} connects HashiCorp Vault and opens paths on this tab`)
+      : open.length
+        ? h("table", { class: "table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "Path"), h("th", {}, "Read"), h("th", {}, "Ask to change"), h("th", {}, "About"))),
+          h("tbody", {}, open.map((s) => h("tr", {},
+            h("td", { class: "mono" }, `${s.vault}:${s.path}`), yes(s.you_can_read), yes(s.you_can_request_update),
+            h("td", { class: "dim" }, s.description)))))
+        : h("div", { class: "empty" }, `A vault is connected, but no path is open to you yet. Ask ${adminsOf(plan)}`));
+}
+
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
 async function secretsTab(ns, plan) {
   const d = await api("GET", `/api/v1/namespaces/${enc(ns)}/secrets`);
   const me = state.me.principal;
@@ -1829,8 +1853,11 @@ async function secretsTab(ns, plan) {
   const parts = [
     pending.length ? h("section", { class: "section" }, sectionHead("Waiting for you"),
       h("div", { class: "inbox-list" }, pending.map((x) => secretRequestCard({ ...x, namespace: ns })))) : null,
+    d.can_manage ? null : openToYou(d, plan),
     h("section", { class: "section" }, sectionHead(d.can_manage ? "Change requests" : "Your models' change requests"),
-      h("p", { class: "dim" }, "Models read secrets under the paths below and ask to change them; the person behind the model approves each change"),
+      h("p", { class: "dim" }, d.can_manage
+        ? "Models read secrets under the paths set below and ask to change them; the person behind the model approves each change"
+        : "When your model asks to change a secret, you approve or reject it here, in the Inbox or in a linked messenger"),
       rows.length ? h("table", { class: "table" },
         h("thead", {}, h("tr", {}, h("th", {}, "Asked"), h("th", {}, "Secret"), h("th", {}, "Change"), h("th", {}, "By"), h("th", {}, "Result"))),
         h("tbody", {}, rows)) : h("div", { class: "empty" }, "No change requests yet")),

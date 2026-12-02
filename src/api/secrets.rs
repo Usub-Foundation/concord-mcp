@@ -12,7 +12,7 @@ use serde_json::json;
 use super::{ApiError, ApiResult, Auth, forbidden, need_admin, need_read, reader};
 use crate::access::Actor;
 use crate::http::Gate;
-use crate::model::TokenScope;
+use crate::model::{Caller, TokenScope};
 use crate::secrets::{self, Channel, NewScope, NewVault, PatchVault};
 
 pub fn router() -> Router<Arc<Gate>> {
@@ -29,13 +29,20 @@ pub fn router() -> Router<Arc<Gate>> {
         .route("/api/v1/namespaces/{ns}/secret-requests/{id}/reject", post(reject))
 }
 
-/// What the person sees on the Secrets tab: requests (their own; all for admins), and for
-/// admins the vaults and scopes.
+/// What the person sees on the Secrets tab: requests (their own; all for admins), for admins
+/// the vaults and scopes, for everyone else the paths open to them and whether a vault is set up.
 async fn overview(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(ns): Path<String>) -> ApiResult {
     need_read(&a, &ns)?;
     let caller = reader(&a, &ns)?;
     let admin = a.can_admin(&ns);
-    let mut v = if admin { secrets::admin_view(&gate.hub, &ns).await? } else { json!({}) };
+    let mut v = if admin {
+        secrets::admin_view(&gate.hub, &ns).await?
+    } else {
+        let c = Caller { namespace: ns.clone(), member: caller.member.clone(), role: caller.role, agent: None };
+        let open = secrets::list(&gate.hub, &c, None, None).await?;
+        let connected = secrets::vaults(&gate.hub.pool, &ns).await?.iter().any(|v| v.enabled);
+        json!({ "open_to_you": open["scopes"], "vault_connected": connected })
+    };
     let requests = secrets::status(&gate.hub, &ns, &caller.member, None, admin).await?;
     v["requests"] = requests["requests"].clone();
     v["can_manage"] = json!(admin);

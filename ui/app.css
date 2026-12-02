@@ -388,24 +388,33 @@ dialog[open] { animation: rise 220ms var(--ease); }
 .signin-art .neg-panel { width: min(520px, 100%); }
 
 @media (max-width: 960px) {
-  .shell { grid-template-columns: 1fr; background: var(--bg); }
+  /* The content row takes the spare height, not the navigation. */
+  .shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; background: var(--bg); }
+  /* Phones: every destination stays on screen. Brand and sign-out on the first line, then
+     all links wrap below instead of scrolling sideways out of sight. */
   .side {
-    position: sticky; top: 0; z-index: 5; height: auto; overflow-x: auto;
-    flex-direction: row; align-items: center; gap: 8px; padding: 8px 16px;
+    position: static; height: auto; overflow: visible;
+    flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px; padding: 8px 16px 12px;
     border-right: 0; border-bottom: 1px solid var(--line);
   }
-  .nav-group { flex-direction: row; gap: 4px; }
+  .brand { order: -3; }
+  .side-foot { order: -2; margin: 0 0 0 auto; border-top: 0; padding: 0; }
+  .side-foot .who { display: none; }
+  .side::before { content: ""; order: -1; flex-basis: 100%; height: 0; }
+  .nav-group { display: contents; }
   .nav-label { display: none; }
   .nav-item { flex: none; }
   .nav-item .label { max-width: 160px; }
-  .side-foot { margin: 0 0 0 auto; border-top: 0; padding: 0; }
-  .side-foot .who { display: none; }
+  /* The full list lives on All namespaces; keep only the open one here. */
+  .nav-group.spaces .nav-item + .nav-item:not([aria-current="page"]) { display: none; }
   .page-head { flex-wrap: wrap; padding-top: 16px; padding-bottom: 16px; }
   .head-actions { margin-left: 0; width: 100%; }
   .copyline { width: 100%; }
   .copyline code { flex: 1; }
-  .tabs { overflow-x: auto; }
-  .tab { flex: none; }
+  .tabs { flex-wrap: wrap; }
+  .tab { flex: none; height: 40px; }
+  /* A table wider than the phone scrolls by itself; the page never scrolls sideways. */
+  .table { display: block; max-width: 100%; overflow-x: auto; }
   .ledger { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .signin { grid-template-columns: 1fr; }

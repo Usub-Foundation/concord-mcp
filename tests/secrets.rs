@@ -169,6 +169,13 @@ async fn agents_read_and_humans_approve(pool: PgPool) {
     let bob_web = format!("cookie:{}", sid.unwrap());
     let (_, inbox) = rest.call("GET", "/api/v1/inbox", &bob_web, None).await;
     assert_eq!(inbox["secret_requests"][0]["id"], rid.as_str(), "{inbox:#}");
+    // The Secrets tab tells a member what is open to them, without the admin's view.
+    let (status, tab) = rest.call("GET", &format!("/api/v1/namespaces/{NS}/secrets"), &bob_web, None).await;
+    assert_eq!(status, 200, "{tab:#}");
+    assert_eq!((tab["can_manage"].as_bool(), tab["vault_connected"].as_bool()), (Some(false), Some(true)));
+    let open: Vec<&str> = tab["open_to_you"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!(open, ["payments/*"]);
+    assert!(tab.get("vaults").is_none() && tab.get("scopes").is_none(), "{tab:#}");
     assert_eq!(inbox["secret_requests"][0]["agent"], "claude");
     let (status, e) = rest.call("POST", &approve, &bob_web, None).await;
     assert_eq!(status, 403, "a session of a full token is not enough: {e:#}");

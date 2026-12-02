@@ -13,6 +13,7 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs && : > src/lib.rs \
 # 2. The hub itself (touch: make cargo see the real sources as newer than the stubs).
 COPY migrations ./migrations
 COPY ui ./ui
+COPY scripts ./scripts
 COPY src ./src
 RUN touch src/main.rs src/lib.rs && cargo build --release --locked --bin concord ${CARGO_BUILD_JOBS:+--jobs $CARGO_BUILD_JOBS}
 

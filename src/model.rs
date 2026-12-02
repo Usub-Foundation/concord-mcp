@@ -165,6 +165,27 @@ str_enum!(
 );
 
 str_enum!(
+    /// What a token may be used for.
+    TokenScope {
+        /// MCP and the web UI (tokens issued before agents existed, or kept by a person).
+        Full => "full",
+        /// MCP only, bound to one model of the person; cannot sign in to the web UI.
+        Agent => "agent",
+        /// Web UI only. Sessions of human tokens may approve secret changes.
+        Human => "human",
+    }
+);
+
+impl TokenScope {
+    pub fn mcp(&self) -> bool {
+        *self != TokenScope::Human
+    }
+    pub fn ui(&self) -> bool {
+        *self != TokenScope::Agent
+    }
+}
+
+str_enum!(
     MilestoneStatus {
         Open => "open",
         Done => "done",
@@ -183,11 +204,13 @@ pub fn ser_opt_ts<S: Serializer>(t: &Option<OffsetDateTime>, s: S) -> Result<S::
 }
 
 /// The authenticated caller of an MCP request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Caller {
     pub namespace: String,
     pub member: String,
     pub role: Role,
+    /// The member's model making the call (tokens bound to an agent), if any.
+    pub agent: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -277,6 +300,10 @@ pub struct Task {
     pub created_at: OffsetDateTime,
     #[serde(serialize_with = "ser_ts")]
     pub updated_at: OffsetDateTime,
+    /// Which of the assignee's models holds the task (`None`: their coordinating model).
+    pub agent: Option<String>,
+    /// The task this one was split from or created for.
+    pub parent: Option<String>,
 }
 
 impl Task {
@@ -371,6 +398,9 @@ pub struct Event {
     #[serde(serialize_with = "ser_ts")]
     pub at: OffsetDateTime,
     pub actor: String,
+    /// The actor's model, if the write came from a model token.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub kind: String,
     pub entity: Option<String>,
     pub summary: String,

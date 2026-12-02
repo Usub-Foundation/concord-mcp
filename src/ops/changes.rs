@@ -247,6 +247,7 @@ async fn apply_one(op: &mut Op, by: &str, c: &Change, neg: Option<&str>) -> Resu
             t.status = status.as_str().into();
             t.lease_until = status.is_held().then(|| op.now + op.ns.lease());
             save_task(op, &mut t).await?;
+            crate::connectors::engine::on_task_created(op, &t).await?;
             let s = format!("{} accepted into the plan ({})", task_ref(&t), t.status);
             op.emit("task.accepted", Some(&t.id), None, &s, via(neg)).await?;
             Ok(s)
@@ -296,6 +297,9 @@ async fn apply_one(op: &mut Op, by: &str, c: &Change, neg: Option<&str>) -> Resu
             let mut t = open_task(op, task_id).await?;
             op.active_member(to).await?;
             let before = t.assignee.clone();
+            if before.as_deref() != Some(to.as_str()) {
+                t.agent = None;
+            }
             t.assignee = Some(to.clone());
             if t.status() == TaskStatus::Open {
                 t.status = TaskStatus::Claimed.as_str().into();
@@ -316,7 +320,9 @@ async fn apply_one(op: &mut Op, by: &str, c: &Change, neg: Option<&str>) -> Resu
             let mut ids = vec![];
             for p in parts {
                 let status = if p.assignee.is_some() { TaskStatus::Claimed } else { TaskStatus::Open };
-                let t = insert_task(op, p, by, status, p.assignee.as_deref(), Some(&orig)).await?;
+                let mut t = insert_task(op, p, by, status, p.assignee.as_deref(), Some(&orig)).await?;
+                super::set_parent(op, &mut t, &orig.id).await?;
+                crate::connectors::engine::on_task_created(op, &t).await?;
                 op.emit(
                     "task.created",
                     Some(&t.id),

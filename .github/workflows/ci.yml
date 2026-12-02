@@ -17,8 +17,20 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U concord" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+      vault:
+        image: hashicorp/vault:1.21.4
+        env:
+          VAULT_DEV_ROOT_TOKEN_ID: concord-test-root
+        ports: ["8200:8200"]
+        options: --cap-add=IPC_LOCK
     env:
       DATABASE_URL: postgres://concord:concord@localhost:5432/concord
+      CONCORD_TEST_REDIS_URL: redis://localhost:6379/0
+      CONCORD_TEST_VAULT_ADDR: http://localhost:8200
+      CONCORD_TEST_VAULT_TOKEN: concord-test-root
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4

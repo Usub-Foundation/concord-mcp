@@ -26,7 +26,7 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
         Some(since) => {
             let since = since.clamp(0, ns.event_seq);
             let mut rows: Vec<Event> = sqlx::query_as(
-                "SELECT seq, at, actor, kind, entity, summary, data FROM events
+                "SELECT seq, at, actor, agent, kind, entity, summary, data FROM events
                  WHERE namespace_id = $1 AND seq > $2 AND (audience IS NULL OR audience ? $3)
                  ORDER BY seq LIMIT $4",
             )
@@ -43,7 +43,7 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
         }
         None => {
             let mut rows: Vec<Event> = sqlx::query_as(
-                "SELECT seq, at, actor, kind, entity, summary, data FROM events
+                "SELECT seq, at, actor, agent, kind, entity, summary, data FROM events
                  WHERE namespace_id = $1 AND (audience IS NULL OR audience ? $2)
                  ORDER BY seq DESC LIMIT 20",
             )
@@ -82,7 +82,18 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
         }
     }
 
-    let mine = active_of(&mut tx, ns_id, me).await?;
+    let seat = crate::agents::seat(&mut tx, me, caller.agent.as_deref(), hub.now()).await?;
+    let held = active_of(&mut tx, ns_id, me).await?;
+    // With several models, each sees what it holds; the coordinator also sees what it handed out.
+    let (mine, handed_out): (Vec<Task>, Vec<Task>) = match &seat {
+        crate::agents::Seat::Solo => (held, vec![]),
+        crate::agents::Seat::Coordinator { .. } => held.into_iter().partition(|t| t.agent.is_none()),
+        crate::agents::Seat::Worker { me: a, .. } => {
+            (held.into_iter().filter(|t| t.agent.as_deref() == Some(a.as_str())).collect(), vec![])
+        }
+    };
+    let models = crate::agents::view(&mut tx, me, Some(ns_id), hub.now()).await?;
+    let has_models = models["models"].as_array().is_some_and(|m| !m.is_empty());
     let areas: Vec<Area> =
         sqlx::query_as("SELECT * FROM areas WHERE namespace_id = $1").bind(ns_id).fetch_all(&mut *tx).await?;
     let in_review: Vec<Task> = sqlx::query_as("SELECT * FROM tasks WHERE namespace_id = $1 AND status = 'review'")
@@ -134,8 +145,28 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
     if !reviews.is_empty() {
         hints.push(format!("{} task(s) wait for review (approve or request_changes).", reviews.len()));
     }
-    if mine.is_empty() {
-        hints.push("You hold no task: call next_task (claim=true) to pick one.".into());
+    match &seat {
+        crate::agents::Seat::Worker { coordinator, .. } if mine.is_empty() => hints.push(format!(
+            "You are one of {me}'s models; model {coordinator} coordinates and hands out work. Nothing is delegated to you now: wait_for_updates."
+        )),
+        crate::agents::Seat::Worker { .. } => hints.push(
+            "Work on your delegated tasks (attention.your_tasks); report with set_task_status. Your coordinating model sees your progress.".into(),
+        ),
+        crate::agents::Seat::Coordinator { workers, .. } if !workers.is_empty() => {
+            let busy: Vec<&str> = handed_out.iter().filter_map(|t| t.agent.as_deref()).collect();
+            let idle: Vec<&String> = workers.iter().filter(|w| !busy.contains(&w.as_str())).collect();
+            if !idle.is_empty() {
+                hints.push(format!(
+                    "You coordinate {me}'s models. Idle: {}. Split big tasks (create_task with agent=<model> and parent=<task>) or hand one over with delegate_task.",
+                    idle.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
+            if mine.is_empty() {
+                hints.push("You hold no task: call next_task (claim=true) to pick one.".into());
+            }
+        }
+        _ if mine.is_empty() => hints.push("You hold no task: call next_task (claim=true) to pick one.".into()),
+        _ => {}
     }
     if more {
         hints.push("More events are waiting: call sync again with since=cursor.".into());
@@ -146,7 +177,7 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
 
     // Heartbeat after the read-only snapshot: an agent that keeps syncing keeps its leases.
     let mut conn = hub.pool.acquire().await?;
-    renew_leases(&mut conn, ns_id, me, hub.now(), ns.lease()).await?;
+    renew_leases(&mut conn, ns_id, me, &seat, hub.now(), ns.lease()).await?;
 
     Ok(json!({
         "cursor": cursor,
@@ -157,7 +188,20 @@ pub async fn sync(hub: &Hub, caller: &Caller, since: Option<i64>, limit: Option<
             "negotiations_awaiting_you": awaiting_you,
             "your_open_proposals": your_open_proposals,
             "your_tasks": mine.iter().map(brief).collect::<Vec<_>>(),
+            "handed_to_your_models": handed_out.iter().map(brief).collect::<Vec<_>>(),
             "reviews_for_you": reviews,
+        },
+        "your_models": if has_models {
+            let mut m = models.clone();
+            m["you"] = json!(seat.agent());
+            m["you_are"] = json!(match &seat {
+                crate::agents::Seat::Solo => "person",
+                crate::agents::Seat::Coordinator { .. } => "coordinator",
+                crate::agents::Seat::Worker { .. } => "worker",
+            });
+            m
+        } else {
+            Value::Null
         },
         "team": team,
         "hints": hints,
@@ -210,12 +254,14 @@ pub async fn wait(hub: &Hub, caller: &Caller, since: i64, timeout_secs: Option<u
     let deadline = started + timeout;
     loop {
         let (fresh,): (bool,) = sqlx::query_as(
-            "SELECT EXISTS (SELECT 1 FROM events WHERE namespace_id = $1 AND seq > $2 AND actor <> $3
+            "SELECT EXISTS (SELECT 1 FROM events WHERE namespace_id = $1 AND seq > $2
+                              AND (actor <> $3 OR agent IS DISTINCT FROM $4)
                               AND (audience IS NULL OR audience ? $3))",
         )
         .bind(&caller.namespace)
         .bind(since)
         .bind(&caller.member)
+        .bind(&caller.agent)
         .fetch_one(&hub.pool)
         .await?;
         if fresh {

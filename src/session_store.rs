@@ -16,27 +16,37 @@ impl PgSessionStore {
     }
 
     /// Ties a session to the member that opened it. The first binding wins.
-    pub async fn bind(&self, session: &str, namespace: &str, member: &str) -> Result<(), sqlx::Error> {
+    pub async fn bind(
+        &self,
+        session: &str,
+        namespace: &str,
+        member: &str,
+        agent: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
-            "INSERT INTO mcp_sessions (id, namespace_id, member_id) VALUES ($1, $2, $3)
-             ON CONFLICT (id) DO UPDATE SET namespace_id = EXCLUDED.namespace_id, member_id = EXCLUDED.member_id
+            "INSERT INTO mcp_sessions (id, namespace_id, member_id, agent_id) VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id) DO UPDATE SET namespace_id = EXCLUDED.namespace_id, member_id = EXCLUDED.member_id,
+                                            agent_id = EXCLUDED.agent_id
              WHERE mcp_sessions.member_id IS NULL",
         )
         .bind(session)
         .bind(namespace)
         .bind(member)
+        .bind(agent)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    pub async fn owner(&self, session: &str) -> Result<Option<(String, String)>, sqlx::Error> {
-        let row: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT namespace_id, member_id FROM mcp_sessions WHERE id = $1")
+    /// (namespace, member, agent) that opened the session.
+    #[allow(clippy::type_complexity)]
+    pub async fn owner(&self, session: &str) -> Result<Option<(String, String, Option<String>)>, sqlx::Error> {
+        let row: Option<(Option<String>, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT namespace_id, member_id, agent_id FROM mcp_sessions WHERE id = $1")
                 .bind(session)
                 .fetch_optional(&self.pool)
                 .await?;
-        Ok(row.and_then(|(w, m)| Some((w?, m?))))
+        Ok(row.and_then(|(w, m, a)| Some((w?, m?, a))))
     }
 }
 

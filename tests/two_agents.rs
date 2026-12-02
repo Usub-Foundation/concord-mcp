@@ -103,7 +103,7 @@ async fn http_auth_sessions_and_isolation(pool: PgPool) {
     assert_eq!(who["you"]["role"], "lead");
 
     let tools = alice.client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 17, "tools: {:?}", tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>());
+    assert_eq!(tools.len(), 27, "tools: {:?}", tools.iter().map(|t| t.name.to_string()).collect::<Vec<_>>());
 }
 
 #[sqlx::test(migrations = "./migrations")]

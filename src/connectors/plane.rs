@@ -5,8 +5,8 @@ use time::OffsetDateTime;
 use tokio::sync::OnceCell;
 
 use super::{
-    Config, ExtIssue, MAX_PAGES, TResult, Tracker, TrackerError, check_status, escape_html, html_to_text, parse_ts,
-    trim_base,
+    Config, ExtIssue, MAX_PAGES, NewIssue, TResult, Tracker, TrackerError, check_status, escape_html, html_to_text,
+    parse_ts, trim_base,
 };
 use crate::error::HubError;
 use crate::model::Priority;
@@ -281,6 +281,42 @@ impl Tracker for Plane {
             .json(&json!({ "state": done }));
         check_status(req.send().await?, "update").await?;
         Ok(())
+    }
+
+    async fn create(&self, n: &NewIssue) -> TResult<ExtIssue> {
+        let (pid, ident, collection) = self.project().await?.clone();
+        let states = self.states().await?;
+        let all_labels = self.labels_index().await?;
+        let label_ids: Vec<&str> = n
+            .labels
+            .iter()
+            .filter_map(|l| {
+                all_labels
+                    .iter()
+                    .find(|x| x["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(l)))
+                    .and_then(|x| x["id"].as_str())
+            })
+            .collect();
+        let html: String =
+            n.body.split("\n\n").map(|p| format!("<p>{}</p>", escape_html(p).replace('\n', "<br>"))).collect();
+        let mut body =
+            json!({ "name": n.title, "description_html": html, "labels": label_ids, "external_source": "concord" });
+        if let Some(p) = n.priority {
+            body["priority"] = json!(match p {
+                Priority::P0 => "urgent",
+                Priority::P1 => "high",
+                Priority::P2 => "medium",
+                Priority::P3 => "low",
+            });
+        }
+        let r = check_status(
+            self.req(reqwest::Method::POST, &format!("/projects/{pid}/{collection}/")).json(&body).send().await?,
+            "create work item",
+        )
+        .await?;
+        let v: Value = r.json().await?;
+        self.issue(&v, &ident, &states, &all_labels)
+            .ok_or_else(|| TrackerError::Other("unexpected work item payload".into()))
     }
 }
 

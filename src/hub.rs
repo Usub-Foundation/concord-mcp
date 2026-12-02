@@ -23,6 +23,8 @@ pub struct Hub {
     pub http: reqwest::Client,
     /// Encrypts tracker credentials at rest.
     pub secrets: Arc<crate::connectors::crypto::SecretBox>,
+    /// Hub caches (Redis or per instance) and the agent cache.
+    pub cache: Arc<crate::cache::Cache>,
 }
 
 /// One write transaction on one namespace. The namespace row is locked for the whole
@@ -31,6 +33,8 @@ pub struct Op {
     pub tx: Transaction<'static, Postgres>,
     pub ns: Namespace,
     pub actor: String,
+    /// The actor's model, when the write comes from a token bound to one.
+    pub agent: Option<String>,
     pub now: OffsetDateTime,
     start_seq: i64,
 }
@@ -46,7 +50,13 @@ impl Hub {
             public_url: "http://127.0.0.1:8787".into(),
             http: crate::connectors::http_client(),
             secrets: Arc::new(crate::connectors::crypto::SecretBox::ephemeral()),
+            cache: Arc::new(crate::cache::Cache::local()),
         }
+    }
+
+    pub fn with_cache(mut self, cache: crate::cache::Cache) -> Self {
+        self.cache = Arc::new(cache);
+        self
     }
 
     pub fn with_secrets(mut self, secrets: crate::connectors::crypto::SecretBox) -> Self {
@@ -78,7 +88,7 @@ impl Hub {
             .fetch_optional(&mut *tx)
             .await?;
         let ns = ns.ok_or_else(|| HubError::not_found(format!("namespace {namespace} not found")))?;
-        Ok(Op { tx, start_seq: ns.event_seq, ns, actor: actor.to_string(), now: self.clock.now() })
+        Ok(Op { tx, start_seq: ns.event_seq, ns, actor: actor.to_string(), agent: None, now: self.clock.now() })
     }
 
     /// Like `begin`, but returns `None` instead of waiting when another transaction holds the
@@ -89,7 +99,14 @@ impl Hub {
             .bind(namespace)
             .fetch_optional(&mut *tx)
             .await?;
-        Ok(ns.map(|ns| Op { tx, start_seq: ns.event_seq, ns, actor: actor.to_string(), now: self.clock.now() }))
+        Ok(ns.map(|ns| Op {
+            tx,
+            start_seq: ns.event_seq,
+            ns,
+            actor: actor.to_string(),
+            agent: None,
+            now: self.clock.now(),
+        }))
     }
 
     pub async fn commit(&self, op: Op) -> Result<()> {
@@ -135,6 +152,19 @@ impl Hub {
         self.commit(op).await?;
         Ok(out)
     }
+
+    /// `write` on behalf of an MCP caller: events also record which of the member's models acted.
+    pub async fn write_by<T, F>(&self, caller: &crate::model::Caller, f: F) -> Result<T>
+    where
+        T: Send,
+        F: for<'a> FnOnce(&'a mut Op) -> BoxFuture<'a, Result<T>> + Send,
+    {
+        let mut op = self.begin(&caller.namespace, &caller.member).await?;
+        op.agent = caller.agent.clone();
+        let out = f(&mut op).await?;
+        self.commit(op).await?;
+        Ok(out)
+    }
 }
 
 impl Op {
@@ -154,8 +184,8 @@ impl Op {
         self.ns.event_seq += 1;
         let seq = self.ns.event_seq;
         sqlx::query(
-            "INSERT INTO events (namespace_id, seq, at, actor, kind, entity, audience, summary, data)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            "INSERT INTO events (namespace_id, seq, at, actor, kind, entity, audience, summary, data, agent)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(&self.ns.id)
         .bind(seq)
@@ -166,6 +196,7 @@ impl Op {
         .bind(audience.map(Json))
         .bind(summary.into())
         .bind(Json(data))
+        .bind(&self.agent)
         .execute(&mut *self.tx)
         .await?;
         Ok(seq)

@@ -202,10 +202,13 @@ pub async fn save_task(op: &mut Op, t: &mut Task) -> Result<()> {
     if !t.status().is_held() {
         t.lease_until = None;
     }
+    if t.assignee.is_none() {
+        t.agent = None;
+    }
     sqlx::query(
         "UPDATE tasks SET title = $3, description = $4, acceptance = $5, area = $6, milestone = $7, kind = $8,
                           priority = $9, status = $10, assignee = $11, depends_on = $12, version = $13,
-                          lease_until = $14, blocked_reason = $15, updated_at = $16
+                          lease_until = $14, blocked_reason = $15, updated_at = $16, agent = $17, parent = $18
          WHERE namespace_id = $1 AND id = $2",
     )
     .bind(&op.ns.id)
@@ -224,8 +227,22 @@ pub async fn save_task(op: &mut Op, t: &mut Task) -> Result<()> {
     .bind(t.lease_until)
     .bind(&t.blocked_reason)
     .bind(t.updated_at)
+    .bind(&t.agent)
+    .bind(&t.parent)
     .execute(&mut *op.tx)
     .await?;
+    Ok(())
+}
+
+/// Records the task `t` was split from or created for (no version bump: part of its creation).
+pub async fn set_parent(op: &mut Op, t: &mut Task, parent: &str) -> Result<()> {
+    sqlx::query("UPDATE tasks SET parent = $3 WHERE namespace_id = $1 AND id = $2")
+        .bind(&op.ns.id)
+        .bind(&t.id)
+        .bind(parent)
+        .execute(&mut *op.tx)
+        .await?;
+    t.parent = Some(parent.to_string());
     Ok(())
 }
 

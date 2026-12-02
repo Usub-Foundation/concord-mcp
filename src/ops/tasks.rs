@@ -56,9 +56,80 @@ pub struct CreateTask {
     /// Why the task is needed; shown to whoever has to accept it.
     #[serde(default)]
     pub rationale: String,
+    /// Hand the new task to one of your own models (you keep it as the member; that model works on it).
+    /// Coordinators use it to split work among the person's models.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// The task this one is a part of (e.g. a subtask for one of your models).
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 pub async fn create(op: &mut Op, caller: &str, input: CreateTask) -> Result<Value> {
+    create_as(op, caller, &crate::agents::Seat::Solo, input).await
+}
+
+/// `create` for a caller with a known seat among its person's models.
+pub async fn create_as(op: &mut Op, caller: &str, seat: &crate::agents::Seat, mut input: CreateTask) -> Result<Value> {
+    let mut task_agent = seat.task_agent();
+    if let Some(a) = input.agent.take().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()) {
+        if matches!(seat, crate::agents::Seat::Worker { .. }) {
+            return Err(HubError::forbidden("only your coordinating model hands tasks to your other models"));
+        }
+        if input.assignee.as_deref().is_some_and(|x| x != caller) {
+            return Err(HubError::invalid(
+                "agent= gives the task to one of YOUR models; do not combine it with assignee=<someone else>",
+            ));
+        }
+        crate::agents::ensure_active(&mut op.tx, caller, &a).await?;
+        task_agent = match seat {
+            crate::agents::Seat::Coordinator { me, .. } if *me == a => None,
+            _ => Some(a),
+        };
+        input.claim = true;
+    }
+    let parent = match input.parent.take().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()) {
+        Some(p) => Some(op.task(&p).await?.id),
+        None => None,
+    };
+    let mut out = create_plain(op, caller, input).await?;
+    if let Some(id) = out["task"]["id"].as_str().map(String::from) {
+        let mut t = op.task(&id).await?;
+        let mut changed = false;
+        if let Some(p) = &parent {
+            super::set_parent(op, &mut t, p).await?;
+            changed = true;
+        }
+        if task_agent.is_some() && t.assignee.as_deref() == Some(caller) {
+            sqlx::query("UPDATE tasks SET agent = $3 WHERE namespace_id = $1 AND id = $2")
+                .bind(&op.ns.id)
+                .bind(&t.id)
+                .bind(&task_agent)
+                .execute(&mut *op.tx)
+                .await?;
+            t.agent = task_agent.clone();
+            changed = true;
+            if let Some(a) = &task_agent
+                && !matches!(seat, crate::agents::Seat::Worker { me, .. } if me == a)
+            {
+                op.emit(
+                    "task.delegated",
+                    Some(&t.id),
+                    Some(vec![caller.to_string()]),
+                    format!("{} goes to {caller}'s model {a}", task_ref(&t)),
+                    json!({ "agent": a }),
+                )
+                .await?;
+            }
+        }
+        if changed {
+            out["task"] = serde_json::to_value(&t)?;
+        }
+    }
+    Ok(out)
+}
+
+async fn create_plain(op: &mut Op, caller: &str, input: CreateTask) -> Result<Value> {
     check_len("repro", &input.repro, MAX_TEXT)?;
     check_len("evidence", &input.evidence, MAX_TEXT)?;
     let mut description = input.description.trim().to_string();
@@ -98,6 +169,7 @@ pub async fn create(op: &mut Op, caller: &str, input: CreateTask) -> Result<Valu
         assignee: None,
     };
     let task = insert_task(op, &new, caller, status, mine.then_some(caller), None).await?;
+    crate::connectors::engine::on_task_created(op, &task).await?;
     let kind = if foreign { "task.proposed" } else { "task.created" };
     let summary = match (&owner, foreign) {
         (Some(o), true) => {
@@ -135,6 +207,11 @@ pub async fn create(op: &mut Op, caller: &str, input: CreateTask) -> Result<Valu
 }
 
 pub async fn claim(op: &mut Op, caller: &str, id: &str) -> Result<Value> {
+    claim_as(op, caller, None, id).await
+}
+
+/// Claims `id` for `caller`; `agent` is the model of the caller that will hold it (`None`: the coordinator).
+pub async fn claim_as(op: &mut Op, caller: &str, agent: Option<&str>, id: &str) -> Result<Value> {
     let mut t = op.task(id).await?;
     op.ensure_not_frozen(&[format!("task:{}", t.id)]).await?;
     match t.status() {
@@ -168,9 +245,11 @@ pub async fn claim(op: &mut Op, caller: &str, id: &str) -> Result<Value> {
     }
     t.status = TaskStatus::Claimed.as_str().into();
     t.assignee = Some(caller.to_string());
+    t.agent = agent.map(String::from);
     t.lease_until = Some(op.now + op.ns.lease());
     save_task(op, &mut t).await?;
-    op.emit("task.claimed", Some(&t.id), None, format!("{caller} claimed {}", task_ref(&t)), json!({})).await?;
+    op.emit("task.claimed", Some(&t.id), None, format!("{caller} claimed {}", task_ref(&t)), json!({ "agent": agent }))
+        .await?;
     crate::connectors::engine::on_task_change(op, &t, crate::connectors::engine::TaskEvent::Claimed, caller).await?;
     let blocking = unresolved_deps(&mut op.tx, &op.ns.id, &t).await?;
     Ok(json!({
@@ -470,18 +549,26 @@ pub async fn renew_leases(
     conn: &mut PgConnection,
     ns: &str,
     member: &str,
+    seat: &crate::agents::Seat,
     now: OffsetDateTime,
     lease: time::Duration,
 ) -> Result<u64> {
-    let r = sqlx::query(
+    // A model keeps only its own tasks alive: a silent worker's task returns to the coordinator.
+    let (filter, agent) = match seat {
+        crate::agents::Seat::Solo => ("TRUE", None),
+        crate::agents::Seat::Coordinator { .. } => ("agent IS NULL", None),
+        crate::agents::Seat::Worker { me, .. } => ("agent = $5", Some(me.clone())),
+    };
+    let r = sqlx::query(&format!(
         "UPDATE tasks SET lease_until = $3
          WHERE namespace_id = $1 AND assignee = $2 AND status IN ('claimed', 'in_progress', 'blocked')
-           AND lease_until IS NOT NULL AND lease_until < $4",
-    )
+           AND lease_until IS NOT NULL AND lease_until < $4 AND {filter}"
+    ))
     .bind(ns)
     .bind(member)
     .bind(now + lease)
     .bind(now + lease / 2)
+    .bind(agent)
     .execute(conn)
     .await?;
     Ok(r.rows_affected())
@@ -489,8 +576,8 @@ pub async fn renew_leases(
 
 /// Returns tasks whose holder went silent to the pool.
 pub async fn expire_leases(op: &mut Op) -> Result<usize> {
-    let expired: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT id, title, assignee FROM tasks
+    let expired: Vec<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT id, title, assignee, agent FROM tasks
          WHERE namespace_id = $1 AND lease_until < $2 AND status IN ('claimed', 'in_progress', 'blocked')
          FOR UPDATE",
     )
@@ -498,7 +585,29 @@ pub async fn expire_leases(op: &mut Op) -> Result<usize> {
     .bind(op.now)
     .fetch_all(&mut *op.tx)
     .await?;
-    for (id, title, assignee) in &expired {
+    for (id, title, assignee, agent) in &expired {
+        if let (Some(who), Some(model)) = (assignee, agent) {
+            // A silent worker: the task goes back to the person's coordinating model, with a fresh lease.
+            sqlx::query(
+                "UPDATE tasks SET agent = NULL, lease_until = $3, version = version + 1, updated_at = $4
+                 WHERE namespace_id = $1 AND id = $2",
+            )
+            .bind(&op.ns.id)
+            .bind(id)
+            .bind(op.now + op.ns.lease())
+            .bind(op.now)
+            .execute(&mut *op.tx)
+            .await?;
+            op.emit(
+                "task.delegated",
+                Some(id),
+                Some(vec![who.clone()]),
+                format!("{id} \"{title}\" is back with {who}'s coordinating model: model {model} did not report for the whole lease"),
+                json!({ "agent": Value::Null, "from_agent": model, "reason": "lease_expired" }),
+            )
+            .await?;
+            continue;
+        }
         sqlx::query(
             "UPDATE tasks SET status = 'open', assignee = NULL, lease_until = NULL, version = version + 1, updated_at = $3
              WHERE namespace_id = $1 AND id = $2",
@@ -519,6 +628,84 @@ pub async fn expire_leases(op: &mut Op) -> Result<usize> {
         .await?;
     }
     Ok(expired.len())
+}
+
+/// Hands a task of `member` to one of their models (`to` = the coordinator: back to it).
+/// The coordinator (or a caller not bound to a model) may delegate any of the person's tasks,
+/// including an open task from the plan, which it claims on the way; a worker may pass on only
+/// the task it holds.
+pub async fn delegate(
+    op: &mut Op,
+    member: &str,
+    seat: &crate::agents::Seat,
+    id: &str,
+    to: &str,
+    note: &str,
+) -> Result<Value> {
+    use crate::agents::Seat;
+    check_len("note", note, MAX_NOTE)?;
+    let to = to.trim();
+    crate::agents::ensure_active(&mut op.tx, member, to).await?;
+    let mut t = op.task(id).await?;
+    op.ensure_not_frozen(&[format!("task:{}", t.id)]).await?;
+    let coordinator = match seat {
+        Seat::Coordinator { me, .. } => Some(me.clone()),
+        Seat::Worker { coordinator, .. } => Some(coordinator.clone()),
+        Seat::Solo => {
+            let agents = crate::agents::list(&mut op.tx, member).await?;
+            let timeout = crate::agents::settings(&mut op.tx, member).await?.coordinator_timeout_secs;
+            crate::agents::coordinator_of(&agents, op.now, timeout).map(|a| a.id.clone())
+        }
+    };
+    let status = t.status();
+    let mine = t.assignee.as_deref() == Some(member);
+    match (status, seat) {
+        (TaskStatus::Open, Seat::Worker { .. }) => {
+            return Err(HubError::forbidden("workers do not take work from the plan; your coordinating model does"));
+        }
+        (TaskStatus::Open, _) => {
+            claim_as(op, member, None, &t.id).await?;
+            t = op.task(&t.id).await?;
+        }
+        (s, Seat::Worker { me, .. }) if s.is_held() && mine => {
+            if t.agent.as_deref() != Some(me.as_str()) {
+                return Err(HubError::forbidden(format!(
+                    "{} is not yours to pass on; ask your coordinating model",
+                    t.id
+                )));
+            }
+        }
+        (s, _) if s.is_held() && mine => {}
+        (s, _) if s.is_held() => {
+            return Err(HubError::forbidden(format!(
+                "{} is held by {}; only your own tasks go to your models",
+                t.id,
+                t.assignee.as_deref().unwrap_or("someone else")
+            )));
+        }
+        _ => return Err(HubError::invalid(format!("{} is {} and cannot be delegated", t.id, t.status))),
+    }
+    let target = if coordinator.as_deref() == Some(to) { None } else { Some(to.to_string()) };
+    t.agent = target.clone();
+    if t.status() != TaskStatus::Review {
+        t.lease_until = Some(op.now + op.ns.lease());
+    }
+    save_task(op, &mut t).await?;
+    let summary = match &target {
+        Some(a) => format!("{} goes to {member}'s model {a}", task_ref(&t)),
+        None => format!("{} is back with {member}'s coordinating model {to}", task_ref(&t)),
+    };
+    op.emit(
+        "task.delegated",
+        Some(&t.id),
+        Some(vec![member.to_string()]),
+        &summary,
+        json!({ "agent": target, "note": untrusted(member, note) }),
+    )
+    .await?;
+    Ok(
+        json!({ "task": t, "result": "delegated", "hint": format!("Model {to} sees it in sync (attention.delegated_to_you).") }),
+    )
 }
 
 /// Ranked open tasks for `member`: own area first, then shared, then others' areas; then
@@ -583,6 +770,8 @@ pub fn brief(t: &Task) -> Value {
         "kind": t.kind,
         "priority": t.priority,
         "depends_on": t.depends_on.0,
+        "agent": t.agent,
+        "parent": t.parent,
         "version": t.version,
         "lease_until": t.lease_until.map(rfc3339),
         "description": desc,
@@ -671,7 +860,7 @@ pub async fn get(conn: &mut PgConnection, ns: &str, caller: &str, id: &str) -> R
         negs.push(super::negotiate::view_with(&mut *conn, ns, n, Some(caller), false).await?);
     }
     let history: Vec<crate::model::Event> = sqlx::query_as(
-        "SELECT seq, at, actor, kind, entity, summary, data FROM events
+        "SELECT seq, at, actor, agent, kind, entity, summary, data FROM events
          WHERE namespace_id = $1 AND entity = $2 AND (audience IS NULL OR audience ? $3)
          ORDER BY seq DESC LIMIT 30",
     )
@@ -714,6 +903,7 @@ pub async fn create_many(
             }
             let status = if t.assignee.is_some() { TaskStatus::Claimed } else { TaskStatus::Open };
             let task = insert_task(op, &t, caller, status, t.assignee.as_deref(), None).await?;
+            crate::connectors::engine::on_task_created(op, &task).await?;
             op.emit(
                 "task.created",
                 Some(&task.id),

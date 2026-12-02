@@ -200,15 +200,17 @@ function passSeal(size = 56) {
     s("path", { d: "M11.5 16.5l3 3 6-7", fill: "none", stroke: "currentColor", "stroke-width": 1.5, "stroke-linecap": "round", "stroke-linejoin": "round" }));
 }
 
-function describe(c) {
+// `titles` maps task ids to titles (negotiations carry them), so "Accept T-3" says what T-3 is.
+function describe(c, titles = {}) {
+  const t = (id) => (titles && titles[id] ? `${id} \u201c${titles[id]}\u201d` : id);
   switch (c.op) {
-    case "accept_task": return `Accept ${c.task_id} into the plan`;
-    case "update_task": return `Edit ${c.task_id}: ${Object.keys(c.patch || {}).join(", ")}`;
-    case "assign": return `Give ${c.task_id} to ${c.to}`;
-    case "split": return `Split ${c.task_id} into: ${(c.parts || []).map((p) => p.title + (p.assignee ? ` (${p.assignee})` : "")).join("; ")}`;
-    case "cancel_task": return `Cancel ${c.task_id}`;
+    case "accept_task": return `Accept ${t(c.task_id)} into the plan`;
+    case "update_task": return `Edit ${t(c.task_id)}: ${Object.keys(c.patch || {}).join(", ")}`;
+    case "assign": return `Give ${t(c.task_id)} to ${c.to}`;
+    case "split": return `Split ${t(c.task_id)} into: ${(c.parts || []).map((p) => p.title + (p.assignee ? ` (${p.assignee})` : "")).join("; ")}`;
+    case "cancel_task": return `Cancel ${t(c.task_id)}`;
     case "set_goal": return "Replace the goal";
-    case "add_milestone": return `Add milestone “${c.title}”`;
+    case "add_milestone": return `Add milestone \u201c${c.title}\u201d`;
     case "update_milestone": return `Edit milestone ${c.milestone_id}`;
     case "remove_milestone": return `Remove milestone ${c.milestone_id}`;
     case "set_area": return c.shared ? `Make area ${c.name} shared` : c.owner ? `Give area ${c.name} to ${c.owner}` : `Edit area ${c.name}`;
@@ -245,8 +247,19 @@ async function render() {
   const [first, a, b, c] = route();
   let page;
   try {
+    // The inbox count in the side menu; a failure here never blocks the page.
+    api("GET", "/api/v1/inbox").then((r) => {
+      if (gen !== renderGen) return;
+      state.inbox = r.total;
+      const el = document.querySelector('.nav-item[href="#/inbox"] .count');
+      if (el) el.textContent = r.total ? String(r.total) : "";
+    }).catch(() => {});
     if (first === "ns" && a) page = await namespacePage(a, b || "overview", c);
     else if (first === "access") page = await accessPage();
+    else if (first === "inbox") page = await inboxPage();
+    else if (first === "me" && a === "notifications") page = await notificationsPage();
+    else if (first === "me") page = await modelsPage();
+    else if (first === "hub" && state.me.is_admin) page = await hubPage();
     else page = await namespacesPage();
   } catch (e) {
     if (gen !== renderGen) return;
@@ -275,8 +288,14 @@ function shell(page) {
         navItem("#/", "layers", "All namespaces", !first || first === "namespaces"),
         me.namespaces.map((n) => navItem(`#/ns/${enc(n.id)}`, "chevron-right", n.name, first === "ns" && a === n.id))),
       h("div", { class: "nav-group" },
+        h("div", { class: "nav-label" }, "You"),
+        navItem("#/inbox", "inbox", "Inbox", first === "inbox", state.inbox ? String(state.inbox) : ""),
+        me.scope !== "agent" ? navItem("#/me/models", "cpu", "My models", first === "me" && a !== "notifications") : null,
+        me.scope !== "agent" ? navItem("#/me/notifications", "bell", "Notifications", first === "me" && a === "notifications") : null),
+      h("div", { class: "nav-group" },
         h("div", { class: "nav-label" }, "Hub"),
-        navItem("#/access", "key-round", "People and tokens", first === "access")),
+        navItem("#/access", "key-round", "People and tokens", first === "access"),
+        me.is_admin ? navItem("#/hub", "settings", "Hub settings", first === "hub") : null),
       h("div", { class: "side-foot" },
         h("div", { class: "who" },
           h("div", {}, me.display_name),
@@ -412,8 +431,9 @@ async function namespacePage(id, tab, sub) {
   const role = plan.your_role;
   const isAdmin = role === "admin";
   const negCount = plan.open_negotiations.length;
-  const tabs = [["overview", "Overview"], ["negotiations", "Negotiations", negCount], ["members", "Members", plan.team.length], ["connectors", "Connectors"]];
-  if (isAdmin) tabs.push(["settings", "Settings"]);
+  const tabs = [["overview", "Overview"], ["negotiations", "Negotiations", negCount], ["members", "Members", plan.team.length], ["connectors", "Connectors"],
+    ["secrets", "Secrets"], ["cache", "Cache"]];
+  if (isAdmin) tabs.push(["messengers", "Messengers"], ["settings", "Settings"]);
   const head = h("header", { class: "page-head" },
     h("div", {},
       h("h1", { class: "page-title" }, plan.namespace.name),
@@ -421,10 +441,14 @@ async function namespacePage(id, tab, sub) {
     h("div", { class: "head-actions" },
       h("div", { class: "copyline", title: "MCP address for agents" }, h("code", {}, plan.mcp_url), copyButton(plan.mcp_url))));
   const tabBar = h("nav", { class: "tabs", "aria-label": "Namespace" },
-    tabs.map(([key, label, count]) => h("a", { class: "tab", href: `#/ns/${enc(id)}/${key}`, "aria-current": tab === key ? "page" : null },
+    tabs.map(([key, label, count]) => h("a", { class: "tab", href: `#/ns/${enc(id)}/${key}`, "aria-current": tab === key || (tab === "task" && key === "overview") ? "page" : null },
       label, count ? h("span", { class: "count" }, count) : null)));
   let body;
-  if (tab === "negotiations") body = await negotiationsTab(id, plan, sub);
+  if (tab === "task" && sub) body = await taskDetail(id, plan, sub);
+  else if (tab === "secrets") body = await secretsTab(id, plan);
+  else if (tab === "cache") body = await cacheTab(id, plan);
+  else if (tab === "messengers" && isAdmin) body = await messengersTab(id);
+  else if (tab === "negotiations") body = await negotiationsTab(id, plan, sub);
   else if (tab === "members") body = await membersTab(id, plan);
   else if (tab === "connectors") body = await connectorsTab(id, plan);
   else if (tab === "settings" && isAdmin) body = settingsTab(id, plan);
@@ -432,9 +456,10 @@ async function namespacePage(id, tab, sub) {
   return { node: h("div", {}, head, tabBar, h("div", { class: "content" }, body)) };
 }
 
-function taskRow(t) {
+function taskRow(t, ns) {
   const closed = ["done", "cancelled", "rejected"].includes(t.status);
-  return h("tr", { class: `task-row${closed ? " closed" : ""}` },
+  const open = ns ? { click: () => { location.hash = `#/ns/${enc(ns)}/task/${enc(t.id)}`; } } : null;
+  return h("tr", { class: `task-row${closed ? " closed" : ""}${ns ? " link" : ""}`, on: open },
     h("td", {}, h("span", { class: `dot ${t.status}`, title: t.status })),
     h("td", { class: "mono muted" }, t.id),
     h("td", {}, h("div", { class: "cell-main" }, h("span", { class: "clamp" }, t.title))),
@@ -444,13 +469,13 @@ function taskRow(t) {
     h("td", { class: "num" }, t.priority));
 }
 
-function taskTable(tasks) {
+function taskTable(tasks, ns) {
   if (!tasks.length) return h("div", { class: "empty" }, "No tasks here yet");
   return h("table", { class: "table tasks" },
     h("thead", {}, h("tr", {},
       h("th", { class: "c-dot" }, ""), h("th", { class: "c-id" }, "Id"), h("th", {}, "Task"), h("th", { class: "c-status" }, "Status"),
       h("th", { class: "c-area" }, "Area"), h("th", { class: "c-who" }, "Assignee"), h("th", { class: "num c-prio" }, "Priority"))),
-    h("tbody", {}, tasks.map(taskRow)));
+    h("tbody", {}, tasks.map((t) => taskRow(t, ns))));
 }
 
 function overviewTab(id, plan) {
@@ -461,11 +486,11 @@ function overviewTab(id, plan) {
     h("div", { class: "stat" }, h("div", { class: "stat-label" }, label), h("div", { class: `stat-value${key ? " key" : ""}` }, value));
   const groups = plan.milestones.map((m) => h("div", { class: "section" },
     h("div", { class: "section-head" }, h("h3", { class: "section-title" }, `${m.title}`), h("span", { class: "mono muted" }, `${m.id} · ${m.status}`)),
-    taskTable(m.tasks)));
+    taskTable(m.tasks, id)));
   if (plan.unscheduled_tasks.length || !plan.milestones.length) {
     groups.push(h("div", { class: "section" },
       h("div", { class: "section-head" }, h("h3", { class: "section-title" }, plan.milestones.length ? "Without a milestone" : "Tasks")),
-      taskTable(plan.unscheduled_tasks)));
+      taskTable(plan.unscheduled_tasks, id)));
   }
   const decisions = plan.recent_decisions.slice(0, 6);
   return [
@@ -596,7 +621,7 @@ async function negotiationsTab(id, plan, selected) {
   const item = (n) => h("a", { class: "neg-item", href: `#/ns/${enc(id)}/negotiations/${enc(n.id)}`, "aria-current": n.id === current ? "true" : null },
     seal(n),
     h("div", {}, h("div", {}, h("span", { class: "mono" }, n.id), " ", h("span", { class: "dim" }, n.proposer)),
-      h("div", { class: "about clamp" }, (n.current_offer && n.current_offer.changes || []).map(describe).join("; "))));
+      h("div", { class: "about clamp" }, (n.current_offer && n.current_offer.changes || []).map((c) => describe(c, n.titles)).join("; "))));
   return h("div", { class: "ledger" },
     h("div", { class: "neg-list" },
       active.length ? h("div", { class: "nav-label" }, "Open") : null, active.map(item),
@@ -615,7 +640,7 @@ function negotiationPanel(n, ns, canResolve) {
       h("div", { class: "round-no" }, `R${o.round}`),
       h("div", { class: "round-body" },
         h("div", {}, h("span", {}, o.author), h("span", { class: "muted" }, o.round === 1 ? " proposes" : " counters")),
-        h("ul", { class: "changes" }, o.changes.map((c) => h("li", {}, describe(c)))),
+        h("ul", { class: "changes" }, o.changes.map((c) => h("li", {}, describe(c, n.titles)))),
         o.changes.filter((c) => c.op === "cancel_task" && c.reason).map((c) => h("div", { class: "quote" }, h("span", { class: "from" }, `reason from ${o.author}`), c.reason)),
         note ? h("div", { class: "quote" }, h("span", { class: "from" }, `note from ${note.from}`), note.untrusted_text) : null,
         isCurrent ? h("div", { class: "stances" }, n.participants.map((m) => {
@@ -1141,7 +1166,7 @@ async function accountDialog(pid, data) {
       catch (e) { toast(e.message, true); }
     }));
     const tokens = h("table", { class: "table" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Token"), h("th", {}, "Label"), h("th", {}, "Created"), h("th", {}, "Last used"), h("th", {}, ""))),
+      h("thead", {}, h("tr", {}, h("th", {}, "Token"), h("th", {}, "Label"), h("th", {}, "Kind"), h("th", {}, "Created"), h("th", {}, "Last used"), h("th", {}, ""))),
       h("tbody", {}, pp.tokens.map((t) => {
         const rv = !t.revoked_at ? h("button", { class: "btn btn-quiet btn-sm btn-danger", type: "button" }, "Revoke") : h("span", { class: "muted" }, `revoked ${ago(t.revoked_at)}`);
         if (!t.revoked_at) rv.addEventListener("click", () => busy(rv, async () => {
@@ -1149,7 +1174,8 @@ async function accountDialog(pid, data) {
           try { await api("DELETE", `/api/v1/tokens/${enc(t.id)}`); draw((await api("GET", `/api/v1/principals/${enc(pp.id)}`)).principal); }
           catch (e) { toast(e.message, true); }
         }));
-        return h("tr", {}, h("td", { class: "mono" }, t.id), h("td", { class: "dim" }, t.label), h("td", { class: "dim" }, ago(t.created_at)),
+        return h("tr", {}, h("td", { class: "mono" }, t.id), h("td", { class: "dim" }, t.label),
+          h("td", { class: "dim" }, TOKEN_KINDS[t.scope] || t.scope || "full"), h("td", { class: "dim" }, ago(t.created_at)),
           h("td", { class: "dim" }, ago(t.last_used_at)), h("td", { class: "num" }, rv));
       })));
     const label = input({ placeholder: "Label, e.g. work laptop" });
@@ -1158,6 +1184,15 @@ async function accountDialog(pid, data) {
       try {
         const r = await api("POST", `/api/v1/principals/${enc(pp.id)}/tokens`, { label: label.value.trim() });
         body.replaceChildren(passCard(pp.display_name, r.token, r.connections),
+          h("div", { class: "row" }, h("button", { class: "btn", type: "button", on: { click: async () => draw((await api("GET", `/api/v1/principals/${enc(pp.id)}`)).principal) } }, icon("arrow-left"), "Back to the account")));
+      } catch (e) { toast(e.message, true); }
+    }));
+    // A human token signs in to the web and approves secret changes; it never opens MCP.
+    const humanBtn = data.is_admin ? h("button", { class: "btn btn-sm", type: "button", title: "Web only: approves secret changes, never opens MCP" }, icon("shield"), "Issue a human token") : null;
+    if (humanBtn) humanBtn.addEventListener("click", () => busy(humanBtn, async () => {
+      try {
+        const r = await api("POST", `/api/v1/principals/${enc(pp.id)}/tokens`, { label: label.value.trim() || "personal (web)", scope: "human" });
+        body.replaceChildren(humanCard(pp.display_name, r.token),
           h("div", { class: "row" }, h("button", { class: "btn", type: "button", on: { click: async () => draw((await api("GET", `/api/v1/principals/${enc(pp.id)}`)).principal) } }, icon("arrow-left"), "Back to the account")));
       } catch (e) { toast(e.message, true); }
     }));
@@ -1173,10 +1208,928 @@ async function accountDialog(pid, data) {
       h("div", { class: "section" }, h("div", { class: "section-head" }, h("h3", { class: "section-title" }, "Access")), grants,
         !isSelf ? h("div", { class: "row section" }, addNs, addRole, addBtn) : null),
       h("div", { class: "section" }, h("div", { class: "section-head" }, h("h3", { class: "section-title" }, "Tokens")), tokens,
-        pp.active ? h("div", { class: "row section" }, label, issue) : null),
+        pp.active ? h("div", { class: "row section" }, label, issue, humanBtn) : null),
       deactivate ? h("div", { class: "section" }, deactivate) : null);
   };
   draw(p);
+}
+
+// ---------- shared bits for the pages below ----------
+
+const TOKEN_KINDS = { full: "Full", agent: "Model", human: "Human (web)" };
+
+function humanCard(who, token) {
+  return h("div", { class: "pass" },
+    h("div", { class: "pass-head" },
+      h("div", {}, h("div", { class: "muted" }, "Human token for"), h("h3", { class: "pass-title" }, who)),
+      passSeal()),
+    h("div", { class: "field" }, h("span", {}, "Token"), h("div", { class: "secret" }, h("code", {}, token), copyButton(token))),
+    h("p", { class: "note" }, "Signs in to this web UI and approves secret changes the person's models ask for. It never opens MCP, so keep it away from agents"),
+    h("p", { class: "note" }, "Shown once. Send it privately to the person it belongs to"));
+}
+
+// A button that runs `fn` once at a time and shows errors as a toast.
+function act(label, fn, { cls = "", iconName = null, title = null } = {}) {
+  const b = h("button", { class: `btn btn-sm ${cls}`.trim(), type: "button", title }, iconName ? icon(iconName) : null, label);
+  b.addEventListener("click", () => busy(b, async () => {
+    try { await fn(b); } catch (e) { toast(e.message, true); }
+  }));
+  return b;
+}
+
+function sectionHead(title, ...right) {
+  const extra = right.flat().filter(Boolean);
+  return h("div", { class: "section-head" }, h("h2", { class: "section-title" }, title),
+    extra.length ? h("div", { class: "head-actions" }, extra) : null);
+}
+
+function untrustedQuote(u, label) {
+  if (!u || !u.untrusted_text) return null;
+  return h("div", { class: "quote" }, h("span", { class: "from" }, `${label} from ${u.from}`), u.untrusted_text);
+}
+
+// "90", "90s", "15m", "2h", "7d" → seconds; null when it cannot be read.
+function secs(text) {
+  const m = String(text).trim().match(/^(\d+)\s*([smhd]?)$/i);
+  if (!m) return null;
+  return Number(m[1]) * { "": 1, s: 1, m: 60, h: 3600, d: 86400 }[m[2].toLowerCase()];
+}
+
+function bytes(n) {
+  if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576} MiB`;
+  if (n >= 1024 && n % 1024 === 0) return `${n / 1024} KiB`;
+  return `${n} B`;
+}
+
+const STATUS_ACTIONS = {
+  start: ["Start", "play"], progress: ["Report progress", "clock"], submit: ["Submit for review", "check"],
+  done: ["Mark done", "check"], block: ["Mark blocked", "circle-alert"], unblock: ["Unblock", "refresh-cw"],
+  release: ["Give back to the pool", "arrow-left"], approve: ["Approve", "check"], request_changes: ["Request changes", "pencil"],
+  reopen: ["Reopen", "refresh-cw"],
+};
+
+// ---------- inbox: everything that waits for this person ----------
+
+async function inboxPage() {
+  const r = await api("GET", "/api/v1/inbox");
+  state.inbox = r.total;
+  const head = h("header", { class: "page-head" },
+    h("div", {}, h("h1", { class: "page-title" }, "Inbox"),
+      h("div", { class: "page-sub" }, r.total ? `${r.total} waiting for you` : "Nothing waits for you")));
+  const parts = [];
+  if (!r.human_present) {
+    parts.push(h("p", { class: "note bad" }, "This credential also opens MCP, so answers given with it count as your agent's, not yours"));
+  }
+  if (r.negotiations.length) {
+    parts.push(h("section", { class: "section" }, sectionHead(`Proposals to answer · ${r.negotiations.length}`),
+      h("div", { class: "inbox-list" }, r.negotiations.map((n) => inboxNegotiation(n)))));
+  }
+  if (r.reviews.length) {
+    parts.push(h("section", { class: "section" }, sectionHead(`Waiting for your review · ${r.reviews.length}`),
+      h("div", { class: "inbox-list" }, r.reviews.map((t) => inboxReview(t)))));
+  }
+  if (r.secret_requests.length) {
+    parts.push(h("section", { class: "section" }, sectionHead(`Secret changes your models ask for · ${r.secret_requests.length}`),
+      h("div", { class: "inbox-list" }, r.secret_requests.map((x) => secretRequestCard(x)))));
+  }
+  if (!r.total) {
+    parts.push(h("div", { class: "empty" }, "Proposals that need your answer, tasks to review and secret changes your models ask for show up here. ",
+      h("a", { href: "#/me/notifications" }, "Get them in a messenger")));
+  }
+  return { node: h("div", {}, head, h("div", { class: "content" }, parts)) };
+}
+
+function inboxNegotiation(n) {
+  const ns = n.namespace;
+  const offer = n.current_offer || {};
+  const reason = input({ placeholder: "Note (the reason, when you reject)", "aria-label": "Note" });
+  const answer = (label, action, cls) => act(label, async () => {
+    if (action === "reject" && !reason.value.trim()) { reason.focus(); throw new Error("Say why you reject it"); }
+    await api("POST", `/api/v1/namespaces/${enc(ns)}/negotiations/${enc(n.id)}/respond`, { round: n.round, action, note: reason.value.trim() });
+    toast(`${n.id} ${action === "accept" ? "accepted" : action === "reject" ? "rejected" : "withdrawn"}`);
+    render();
+  }, { cls });
+  const escalated = n.status === "escalated";
+  return h("article", { class: "card inbox-item" },
+    h("div", { class: "card-head" }, seal(n),
+      h("h4", {}, h("a", { href: `#/ns/${enc(ns)}/negotiations/${enc(n.id)}` }, n.id)),
+      h("span", { class: "dim" }, `${n.namespace_name || ns} · ${n.risk} change from ${n.proposer}`),
+      h("span", { class: `head-actions ${escalated ? "err" : "muted"}` }, escalated ? "Your decision is needed" : `answer ${until(n.deadline)}`)),
+    h("ul", { class: "changes" }, (offer.changes || []).map((c) => h("li", {}, describe(c, n.titles)))),
+    untrustedQuote(offer.note, "note"),
+    n.rule ? h("div", { class: "rule" }, humanTimes(n.rule)) : null,
+    h("div", { class: "row answer" }, reason, answer("Accept", "accept", "btn-primary"), answer("Reject", "reject"),
+      n.proposer === state.me.principal ? answer("Withdraw", "withdraw", "btn-quiet") : null));
+}
+
+function inboxReview(t) {
+  const ns = t.namespace;
+  const note = input({ placeholder: "Comment (what to change, when you send it back)", "aria-label": "Comment" });
+  const answer = (label, action, cls) => act(label, async () => {
+    await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/status`, { action, note: note.value.trim() });
+    toast(`${t.id}: ${action === "approve" ? "approved" : "sent back"}`);
+    render();
+  }, { cls });
+  return h("article", { class: "card inbox-item" },
+    h("div", { class: "card-head" }, h("span", { class: "dot review" }),
+      h("h4", {}, h("a", { href: `#/ns/${enc(ns)}/task/${enc(t.id)}` }, h("span", { class: "mono muted" }, t.id), " ", t.title)),
+      h("span", { class: "head-actions muted" }, `${t.namespace_name || ns}${t.assignee ? ` · done by ${t.assignee}` : ""}`)),
+    t.description ? h("p", { class: "dim clamp" }, t.description) : null,
+    h("div", { class: "row answer" }, note, answer("Approve", "approve", "btn-primary"), answer("Request changes", "request_changes")));
+}
+
+function secretRequestCard(x, onDone = render) {
+  const human = state.me.scope === "human";
+  const note = input({ placeholder: "Note (optional)", "aria-label": "Note" });
+  const decide = (label, verb, cls) => act(label, async () => {
+    const r = await api("POST", `/api/v1/namespaces/${enc(x.namespace)}/secret-requests/${enc(x.id)}/${verb}`, { note: note.value.trim() });
+    const st = r.request ? r.request.status : verb === "approve" ? "applied" : "rejected";
+    toast(st === "failed" ? `Vault refused it: ${(r.request && r.request.error) || "see the request"}` : `${x.vault}:${x.path} ${st}`, st === "failed");
+    onDone();
+  }, { cls });
+  return h("article", { class: "card inbox-item" },
+    h("div", { class: "card-head" }, icon("lock", "icon-18"), h("h4", { class: "mono" }, `${x.vault}:${x.path}`),
+      h("span", { class: "head-actions muted" }, `${x.namespace} · expires ${until(x.expires_at)}`)),
+    h("dl", { class: "kv" },
+      h("dt", {}, "Change"), h("dd", {}, x.summary),
+      h("dt", {}, "Asked by"), h("dd", { class: "mono" }, x.agent ? `${x.requested_by} · model ${x.agent}` : x.requested_by),
+      h("dt", {}, "Asked"), h("dd", {}, ago(x.created_at))),
+    untrustedQuote(x.rationale, "reason"),
+    h("div", { class: "row answer" }, note, human ? decide("Approve and write", "approve", "btn-primary") : null, decide("Reject", "reject")),
+    human ? h("p", { class: "note" }, "Values are not shown here. Approving writes what your model sent to Vault")
+      : h("p", { class: "note" }, "Approving needs your human token: sign in with it to approve. Rejecting works with any of your credentials"));
+}
+
+// ---------- one task ----------
+
+async function taskDetail(ns, plan, id) {
+  const [r, conns] = await Promise.all([
+    api("GET", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(id)}`),
+    api("GET", `/api/v1/namespaces/${enc(ns)}/connectors`).catch(() => ({ connectors: [] })),
+  ]);
+  const t = r.task;
+  const canWrite = plan.your_role !== "viewer";
+  const note = input({ placeholder: "Note for the log: progress, the reason for a block, what to change", "aria-label": "Note" });
+  const moves = (r.your_actions || []).map((a) => {
+    const [label, ic] = STATUS_ACTIONS[a] || [a, "check"];
+    return act(label, async () => {
+      await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/status`, { action: a, note: note.value.trim(), expected_version: t.version });
+      toast(`${t.id}: ${label.toLowerCase()}`);
+      render();
+    }, { cls: ["approve", "submit", "done", "start"].includes(a) ? "btn-primary" : "", iconName: ic });
+  });
+  const trackers = conns.connectors.filter((c) => c.enabled);
+  let push = null;
+  if (canWrite && trackers.length) {
+    const which = trackers.length > 1 ? select(trackers.map((c) => [c.id, c.name]), trackers[0].id, { "aria-label": "Tracker" }) : null;
+    push = h("div", { class: "row" }, which, act(trackers.length > 1 ? "Create an issue" : `Create an issue in ${trackers[0].name}`, async () => {
+      const x = await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/push`, { connector_id: which ? which.value : trackers[0].id });
+      if (x.linked) toast(x.newly_created ? `Created ${x.external_key}` : `Already linked to ${x.external_key}`);
+      else toast(x.error ? `The tracker refused it, retrying: ${x.error}` : x.hint, Boolean(x.error));
+    }, { iconName: "external-link" }));
+  }
+  const kv = (label, value, cls) => (value === null || value === undefined || value === "" ? [] : [h("dt", {}, label), h("dd", { class: cls || "" }, value)]);
+  const deps = t.depends_on || [];
+  const blocking = r.unfinished_dependencies || [];
+  const depLink = (d) => h("a", { class: "mono", href: `#/ns/${enc(ns)}/task/${enc(d)}` }, d);
+  return [
+    h("div", { class: "row" }, h("a", { class: "btn btn-quiet btn-sm", href: `#/ns/${enc(ns)}` }, icon("arrow-left"), "Plan")),
+    h("section", { class: "section task-head" },
+      h("div", { class: "row" }, h("span", { class: `dot ${t.status}` }), h("span", { class: "mono muted" }, t.id), h("span", { class: "dim" }, t.status.replace("_", " "))),
+      h("h2", { class: "task-title" }, t.title)),
+    h("section", { class: "section task-grid" },
+      h("div", {},
+        t.description ? h("div", { class: "prose" }, t.description) : h("p", { class: "muted" }, "No description"),
+        t.acceptance ? h("div", { class: "section" }, h("h3", { class: "section-title" }, "Done when"), h("div", { class: "prose" }, t.acceptance)) : null,
+        t.blocked_reason ? h("div", { class: "quote" }, h("span", { class: "from" }, "blocked"), t.blocked_reason) : null),
+      h("dl", { class: "kv" },
+        kv("Area", t.area || "shared"), kv("Assignee", t.assignee ? (t.agent ? `${t.assignee} · ${t.agent}` : t.assignee) : "nobody yet"),
+        kv("Priority", t.priority, "mono"), kv("Kind", t.kind), kv("Milestone", t.milestone, "mono"),
+        kv("Lease", t.lease_until ? until(t.lease_until) : null), kv("Created by", t.created_by),
+        kv("Updated", ago(t.updated_at)),
+        deps.length ? [h("dt", {}, "Depends on"), h("dd", {}, deps.map((d, i) => [i ? ", " : "", depLink(d)]))] : [],
+        blocking.length ? [h("dt", {}, "Not done yet"), h("dd", { class: "err" }, blocking.map((d, i) => [i ? ", " : "", depLink(d)]))] : [])),
+    moves.length ? h("section", { class: "section" }, sectionHead("Your move"), h("div", { class: "row answer" }, note, moves)) : null,
+    push ? h("section", { class: "section" }, sectionHead("Task tracker"), push) : null,
+    r.negotiations.length ? h("section", { class: "section" }, sectionHead("Proposals about this task"),
+      h("div", { class: "neg-list" }, r.negotiations.map((n) => h("a", { class: "neg-item", href: `#/ns/${enc(ns)}/negotiations/${enc(n.id)}` },
+        seal(n), h("div", {}, h("div", {}, h("span", { class: "mono" }, n.id), " ", h("span", { class: "dim" }, n.proposer)),
+          h("div", { class: "about clamp" }, ((n.current_offer && n.current_offer.changes) || []).map((c) => describe(c, n.titles)).join("; "))))))) : null,
+    r.history.length ? h("section", { class: "section" }, sectionHead("History"),
+      h("table", { class: "table" }, h("tbody", {}, r.history.slice().reverse().map((e) => h("tr", {},
+        h("td", { class: "dim nowrap" }, ago(e.at)), h("td", { class: "mono dim" }, e.agent ? `${e.actor} · ${e.agent}` : e.actor),
+        h("td", {}, e.summary)))))) : null,
+  ];
+}
+
+// ---------- my models ----------
+
+async function modelsPage() {
+  const [m, s] = await Promise.all([api("GET", "/api/v1/me/models"), api("GET", "/api/v1/me/settings")]);
+  const me = state.me;
+  const models = m.models.filter((x) => x.active).sort((a, b) => a.priority - b.priority);
+  const manage = m.can_manage;
+  const head = h("header", { class: "page-head" },
+    h("div", {}, h("h1", { class: "page-title" }, "My models"),
+      h("div", { class: "page-sub" }, "One token per subscription. The first model online coordinates: it takes work from the plan and hands parts to the others")),
+    h("div", { class: "head-actions" },
+      manage && models.length < m.max_models ? h("button", { class: "btn btn-primary", type: "button", on: { click: addModelDialog } }, icon("plus"), "Add a model") : null));
+  const order = async (ids) => { await api("PUT", "/api/v1/me/models/order", { order: ids }); render(); };
+  const ids = models.map((x) => x.id);
+  const swap = (i, j) => { const c = ids.slice(); [c[i], c[j]] = [c[j], c[i]]; return c; };
+  const rows = models.map((x, i) => h("tr", {},
+    h("td", { class: "num" }, i + 1),
+    h("td", {}, h("div", { class: "cell-main" }, h("span", {}, x.label || x.id), h("span", { class: "mono muted" }, x.id))),
+    h("td", {}, h("div", { class: "row" },
+      h("span", { class: "tag" }, h("span", { class: `dot ${x.online ? "done" : ""}` }), x.online ? "online" : "offline"),
+      x.coordinator ? h("span", { class: "tag" }, icon("git-merge"), "coordinator") : null)),
+    h("td", { class: "num" }, x.active_tasks),
+    h("td", { class: "dim" }, ago(x.last_seen_at)),
+    h("td", { class: "num" }, manage ? h("div", { class: "row end" },
+      act("", () => order(swap(i, i - 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-up", title: "Higher priority" }),
+      act("", () => order(swap(i, i + 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-down", title: "Lower priority" }),
+      act("Rename", async () => {
+        const label = prompt("Name of this model", x.label || x.id);
+        if (label === null) return;
+        await api("PATCH", `/api/v1/me/models/${enc(x.id)}`, { label: label.trim() });
+        render();
+      }, { cls: "btn-quiet" }),
+      act("New token", async () => {
+        if (!confirm(`Replace the token of ${x.id}? The old one stops working right away`)) return;
+        const r = await api("POST", `/api/v1/me/models/${enc(x.id)}/token`);
+        openDialog({ title: `New token for ${x.label || x.id}`, body: passCard(x.label || x.id, r.token, { connections: r.connections }) });
+      }, { cls: "btn-quiet" }),
+      act("Remove", async () => {
+        if (!confirm(`Remove ${x.id}? Its token stops working and its tasks go to your coordinating model`)) return;
+        await api("DELETE", `/api/v1/me/models/${enc(x.id)}`);
+        render();
+      }, { cls: "btn-quiet btn-danger" })) : null)));
+  // The first row cannot move up, the last cannot move down.
+  for (const [i, tr] of rows.entries()) {
+    const [up, down] = tr.querySelectorAll(".icon-btn");
+    if (up && i === 0) up.disabled = true;
+    if (down && i === rows.length - 1) down.disabled = true;
+  }
+  const table = models.length
+    ? h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Priority"), h("th", {}, "Model"), h("th", {}, "State"),
+        h("th", { class: "num" }, "Active tasks"), h("th", {}, "Last seen"), h("th", {}, ""))),
+      h("tbody", {}, rows))
+    : h("div", { class: "empty" }, "No models yet: agents connect with your own token and work as one member. Add a model per subscription to let several of them share the work");
+  const timeout = input({ value: dur(s.settings.coordinator_timeout_secs), class: "input mono narrow", "aria-label": "Coordinator timeout" });
+  const saveTimeout = act("Save", async () => {
+    const v = secs(timeout.value);
+    if (!v) throw new Error("Write it like 90s, 10m or 1h");
+    await api("PUT", "/api/v1/me/settings", { coordinator_timeout_secs: v });
+    toast("Saved");
+  }, { cls: "btn-primary" });
+  const canHuman = me.scope === "human" || me.is_admin;
+  const humanLabel = input({ placeholder: "Label, e.g. phone", "aria-label": "Label" });
+  return {
+    node: h("div", {}, head, h("div", { class: "content" },
+      h("section", { class: "section" }, table,
+        models.length > 1 ? h("p", { class: "note" }, `Coordinator now: ${m.coordinator || "none online"}. When it is silent for ${dur(m.coordinator_timeout_secs)}, the next model by priority takes over with its tasks`) : null),
+      manage ? h("section", { class: "section" }, sectionHead("Hand-over"),
+        h("div", { class: "row align-end" }, field("Coordinator silent for", timeout), saveTimeout),
+        h("p", { class: "note" }, "Then the next model by priority becomes the coordinator and takes over its tasks")) : null,
+      manage ? h("section", { class: "section" }, sectionHead("Human token"),
+        h("p", { class: "dim" }, "A token only you hold: it signs in here and approves secret changes your models ask for. It never opens MCP, so no model can use it"),
+        canHuman ? h("div", { class: "row" }, humanLabel, act("Issue a human token", async () => {
+          const r = await api("POST", "/api/v1/me/tokens", { label: humanLabel.value.trim() });
+          openDialog({ title: "Your human token", body: humanCard(me.display_name, r.token) });
+        }, { iconName: "shield" })) : h("p", { class: "note" }, "Ask a hub admin for your first one (People and tokens → your account → Issue a human token)")) : null)),
+  };
+}
+
+function addModelDialog() {
+  const id = input({ placeholder: "claude-max", autocomplete: "off", class: "input mono" });
+  const label = input({ placeholder: "Claude (work subscription)" });
+  const note = h("p", { class: "note" }, "Each model gets its own MCP token and works as you. Order them on this page: the first one online coordinates");
+  const dlg = openDialog({
+    title: "Add a model",
+    body: [h("div", { class: "form-grid" }, field("Id", id, "Lowercase letters, digits and dashes"), field("Name", label)), note],
+    actions: (close) => {
+      const ok = h("button", { class: "btn btn-primary", type: "button" }, "Add and issue a token");
+      ok.addEventListener("click", () => busy(ok, async () => {
+        try {
+          const r = await api("POST", "/api/v1/me/models", { id: id.value.trim(), label: label.value.trim() });
+          dlg.body.replaceChildren(passCard(r.model.label || r.model.id, r.token, { connections: r.connections }));
+          dlg.dlg.querySelector(".dlg-foot").replaceChildren(h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done"));
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      }));
+      return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
+    },
+  });
+  id.focus();
+}
+
+// ---------- notifications in messengers ----------
+
+const KIND_LABELS = { telegram: "Telegram", slack: "Slack", discord: "Discord", matrix: "Matrix" };
+
+async function notificationsPage() {
+  const d = await api("GET", "/api/v1/me/messengers");
+  const head = h("header", { class: "page-head" },
+    h("div", {}, h("h1", { class: "page-title" }, "Notifications"),
+      h("div", { class: "page-sub" }, "What waits for you, your tasks and messages to you, in Telegram, Slack, Discord or Matrix")));
+  const links = d.links.length
+    ? h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Messenger"), h("th", {}, "Account"), h("th", {}, "Secret approvals"), h("th", {}, "Linked"), h("th", {}, ""))),
+      h("tbody", {}, d.links.map((l) => h("tr", {},
+        h("td", {}, h("div", { class: "cell-main" }, h("span", {}, KIND_LABELS[l.kind] || l.kind), h("span", { class: "muted" }, l.bot))),
+        h("td", { class: "mono" }, l.account),
+        h("td", { class: "dim" }, l.can_approve_secrets ? h("span", { class: "tag" }, icon("shield"), "can approve") : "reject only"),
+        h("td", { class: "dim" }, ago(l.linked_at)),
+        h("td", { class: "num" }, h("div", { class: "row end" },
+          act("Send a test", async () => { const r = await api("POST", `/api/v1/me/messengers/links/${enc(l.id)}/test`); toast(r.ok === false ? `Failed: ${r.detail}` : "Sent", r.ok === false); }, { cls: "btn-quiet" }),
+          act("Unlink", async () => {
+            if (!confirm(`Stop sending to this ${KIND_LABELS[l.kind] || l.kind} account?`)) return;
+            await api("DELETE", `/api/v1/me/messengers/links/${enc(l.id)}`);
+            render();
+          }, { cls: "btn-quiet btn-danger" })))))))
+    : h("div", { class: "empty" }, "No messenger linked yet");
+  let connect;
+  if (!d.bots.length) {
+    connect = h("p", { class: "note" }, "No bot is set up yet. A hub admin adds one in Hub settings, a namespace admin in the namespace's Messengers tab");
+  } else {
+    const bot = select(d.bots.map((b) => [b.id, `${KIND_LABELS[b.kind] || b.kind} · ${b.name}${b.namespace ? ` (${b.namespace})` : ""}`]), d.bots[0].id, { "aria-label": "Bot" });
+    connect = h("div", { class: "row" }, bot, act("Link an account", () => linkDialog(d.bots.find((b) => b.id === bot.value), d.human_token), { cls: "btn-primary", iconName: "link" }));
+  }
+  const overrides = d.namespaces.map((o) => {
+    const name = (d.your_namespaces.find((n) => n.id === o.namespace) || { name: o.namespace }).name;
+    return h("div", { class: "card" },
+      h("div", { class: "card-head" }, h("h4", {}, name), h("span", { class: "mono muted" }, o.namespace),
+        h("span", { class: "head-actions" }, act("Use the default", async () => {
+          await api("PUT", "/api/v1/me/notifications", { namespace: o.namespace, reset: true });
+          render();
+        }, { cls: "btn-quiet" }))),
+      prefsForm(o, d.events, o.namespace));
+  });
+  const free = d.your_namespaces.filter((n) => !d.namespaces.some((o) => o.namespace === n.id));
+  const addNs = free.length ? select(free.map((n) => [n.id, n.name]), free[0].id, { "aria-label": "Namespace" }) : null;
+  const addBox = h("div", {});
+  return {
+    node: h("div", {}, head, h("div", { class: "content" },
+      h("section", { class: "section" }, sectionHead("Linked accounts"), links, h("div", { class: "section" }, connect)),
+      h("section", { class: "section" }, sectionHead("What to send"),
+        h("div", { class: "card" }, prefsForm(d.default, d.events, "*"))),
+      h("section", { class: "section" }, sectionHead("Rules for one namespace",
+        addNs ? [addNs, act("Add a rule", async () => {
+          fill(addBox, h("div", { class: "card" }, h("div", { class: "card-head" }, h("h4", {}, addNs.selectedOptions[0].textContent)),
+            prefsForm(d.default, d.events, addNs.value)));
+        }, { iconName: "plus" })] : null),
+        overrides.length || free.length ? null : h("p", { class: "muted" }, "Every namespace uses the settings above"),
+        h("div", { class: "cards one" }, overrides), addBox))),
+  };
+}
+
+function prefsForm(p, events, ns) {
+  const boxes = events.map((e) => [e.id, h("input", { type: "checkbox", checked: p.events.includes(e.id) })]);
+  const replies = h("input", { type: "checkbox", checked: p.allow_replies });
+  const muted = h("input", { type: "checkbox", checked: p.muted });
+  const label = { attention: "Waiting for you", my_tasks: "My tasks", messages: "Messages to me", area: "My areas", plan: "The plan", everything: "Everything" };
+  const save = act("Save", async () => {
+    await api("PUT", "/api/v1/me/notifications", {
+      namespace: ns, events: boxes.filter(([, b]) => b.checked).map(([id]) => id), allow_replies: replies.checked, muted: muted.checked,
+    });
+    toast("Saved");
+    render();
+  }, { cls: "btn-primary" });
+  return h("div", { class: "prefs" },
+    h("div", { class: "check-list" }, boxes.map(([id, box]) => {
+      const e = events.find((x) => x.id === id);
+      return h("label", { class: "check" }, box, h("span", {}, h("span", {}, label[id] || id), h("small", { class: "muted" }, e.label.replace(/^[^:]{1,40}:\s*/, ""))));
+    })),
+    h("div", { class: "check-list" },
+      h("label", { class: "check" }, replies, h("span", {}, h("span", {}, "Answer from the messenger"),
+        h("small", { class: "muted" }, "Buttons and replies: accept or reject proposals, approve reviews, reject secret changes, answer messages. Off: notifications only"))),
+      h("label", { class: "check" }, muted, h("span", {}, h("span", {}, "Pause"), h("small", { class: "muted" }, "Send nothing until I turn it back on")))),
+    h("div", { class: "row" }, save));
+}
+
+async function linkDialog(bot, human) {
+  const r = await api("POST", "/api/v1/me/messengers/code", { bot_id: bot.id });
+  openDialog({
+    title: `Link ${KIND_LABELS[bot.kind] || bot.kind}`,
+    body: [
+      h("div", { class: "code-big mono" }, r.code, copyButton(r.code)),
+      h("p", {}, r.how),
+      r.open ? h("div", { class: "row" }, h("a", { class: "btn btn-primary", href: r.open, target: "_blank", rel: "noopener noreferrer" }, icon("external-link"), "Open the bot")) : null,
+      h("p", { class: "note" }, `The code works once, ${until(r.expires_at)}.`),
+      h("p", { class: "note" }, r.can_approve_secrets
+        ? "You signed in with your human token, so this account can also approve secret changes"
+        : human ? "" : "This account will reject secret changes but not approve them. To approve from the messenger, sign in with your human token and link again"),
+    ],
+    actions: (close) => [h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done")],
+  });
+}
+
+// ---------- messenger bots (hub admins: every namespace; namespace admins: their own) ----------
+
+const BOT_HELP = {
+  telegram: "Create a bot with @BotFather and paste its token. The hub polls Telegram, no public address needed",
+  slack: "Create a Slack app with a bot token (chat:write, im:write), turn on Interactivity and Event Subscriptions (message.im) with the webhook address shown after saving",
+  discord: "Create an application with a bot, then set Interactions Endpoint URL to the webhook address shown after saving. People link with /link <code>",
+  matrix: "Register an account for the bot on your homeserver and paste its access token. The hub syncs, no public address needed",
+};
+const SECRET_LABELS = { token: "Bot token", bot_token: "Bot token", signing_secret: "Signing secret", access_token: "Access token" };
+const CONFIG_LABELS = { application_id: "Application id", public_key: "Public key (hex)", api_base: "Homeserver address" };
+
+function webhookUrl(path) {
+  return (state.me.public_url || location.origin).replace(/\/$/, "") + path;
+}
+
+function botCard(b, kinds) {
+  const kind = KIND_LABELS[b.kind] || b.kind;
+  const account = b.config.username ? `@${b.config.username}` : b.config.user_id || "test it to fill";
+  return h("article", { class: "card" },
+    h("div", { class: "card-head" }, icon("message-square", "icon-18"), h("h4", {}, b.name),
+      h("span", { class: "head-actions muted" }, b.enabled ? kind : `${kind} · paused`)),
+    h("dl", { class: "kv" },
+      h("dt", {}, "Account"), h("dd", { class: "mono" }, account),
+      h("dt", {}, "Credentials"), h("dd", { class: "mono" }, b.credentials || "not set"),
+      h("dt", {}, "Incoming"), h("dd", {}, b.webhook ? h("div", { class: "copyline" }, h("code", {}, webhookUrl(b.webhook)), copyButton(webhookUrl(b.webhook))) : "polling"),
+      h("dt", {}, "Last OK"), h("dd", {}, b.last_ok_at ? ago(b.last_ok_at) : "not yet"),
+      b.last_error ? h("dt", {}, "Error") : null, b.last_error ? h("dd", { class: "err" }, b.last_error) : null),
+    h("div", { class: "row" },
+      act("Test", async () => { const r = await api("POST", `/api/v1/messenger-bots/${enc(b.id)}/test`); toast(r.ok ? `OK: ${r.detail}` : `Failed: ${r.detail}`, !r.ok); render(); }, { cls: "btn-quiet", iconName: "play" }),
+      act(b.enabled ? "Pause" : "Resume", async () => { await api("PATCH", `/api/v1/messenger-bots/${enc(b.id)}`, { enabled: !b.enabled }); render(); }, { cls: "btn-quiet" }),
+      act("Edit", async () => botDialog(null, kinds, b), { cls: "btn-quiet", iconName: "pencil" }),
+      act("Delete", async () => {
+        if (!confirm(`Delete ${b.name}? Linked accounts and channels on it stop getting messages`)) return;
+        await api("DELETE", `/api/v1/messenger-bots/${enc(b.id)}`);
+        render();
+      }, { cls: "btn-quiet btn-danger", iconName: "trash-2" })));
+}
+
+// `createUrl` is where a new bot goes (hub-wide or one namespace's); `existing` edits one.
+function botDialog(createUrl, kinds, existing) {
+  const editing = Boolean(existing);
+  let kind = existing ? existing.kind : kinds[0].kind;
+  const name = input({ value: existing ? existing.name : "", placeholder: "concord" });
+  const switcher = h("div", { class: "segmented", role: "group", "aria-label": "Messenger" });
+  const fields = h("div", { class: "form-grid" });
+  const help = h("p", { class: "note" });
+  const note = h("p", { class: "note" });
+  let secretInputs = {};
+  let configInputs = {};
+  const draw = () => {
+    const k = kinds.find((x) => x.kind === kind);
+    switcher.replaceChildren(...kinds.map((x) => {
+      const b = h("button", { type: "button", "aria-pressed": x.kind === kind ? "true" : "false", disabled: editing && x.kind !== kind }, KIND_LABELS[x.kind] || x.kind);
+      b.addEventListener("click", () => { kind = x.kind; draw(); });
+      return b;
+    }));
+    secretInputs = Object.fromEntries(k.secret.map((s) => [s, input({ type: "password", autocomplete: "off", class: "input mono", placeholder: editing ? "unchanged" : "" })]));
+    const cfgKeys = [...k.config];
+    if (!cfgKeys.includes("api_base")) cfgKeys.push("api_base");
+    const cfg = existing ? existing.config : {};
+    configInputs = Object.fromEntries(cfgKeys.map((c) => [c, input({ class: "input mono", value: cfg[c] || "" })]));
+    fill(fields,
+      Object.entries(secretInputs).map(([s, el]) => field(SECRET_LABELS[s] || s, el, "Stored encrypted, never shown again")),
+      Object.entries(configInputs).map(([c, el]) => field(c === "api_base" && kind !== "matrix" ? "API address" : CONFIG_LABELS[c] || c, el,
+        c === "api_base" ? (kind === "matrix" ? "Required: https://matrix.example.org" : "Leave empty for the public service") : null)));
+    help.textContent = BOT_HELP[kind] || "";
+  };
+  draw();
+  openDialog({
+    title: editing ? `Edit ${existing.name}` : "Add a messenger bot",
+    wide: true,
+    body: [editing ? null : switcher, help, h("div", { class: "form-grid" }, h("div", { class: "wide" }, field("Name", name))), fields, note],
+    actions: (close) => {
+      const ok = h("button", { class: "btn btn-primary", type: "button" }, editing ? "Save" : "Add and test");
+      ok.addEventListener("click", () => busy(ok, async () => {
+        const secret = {};
+        for (const [k, el] of Object.entries(secretInputs)) if (el.value.trim()) secret[k] = el.value.trim();
+        const config = {};
+        for (const [k, el] of Object.entries(configInputs)) if (el.value.trim()) config[k] = el.value.trim();
+        if (existing) for (const k of ["username", "user_id", "poll_timeout_secs"]) if (existing.config[k] !== undefined) config[k] = existing.config[k];
+        try {
+          let id;
+          if (editing) {
+            await api("PATCH", `/api/v1/messenger-bots/${enc(existing.id)}`, {
+              name: name.value.trim() || undefined, config, secret: Object.keys(secret).length ? secret : undefined,
+            });
+            id = existing.id;
+          } else {
+            id = (await api("POST", createUrl, { kind, name: name.value.trim(), config, secret })).bot.id;
+          }
+          const t = await api("POST", `/api/v1/messenger-bots/${enc(id)}/test`);
+          if (t.ok) { close(); toast(`OK: ${t.detail}`); render(); }
+          else { note.className = "note bad"; note.textContent = `Saved, but the messenger answered: ${t.detail}`; }
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      }));
+      return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
+    },
+  });
+}
+
+async function messengersTab(ns) {
+  const d = await api("GET", `/api/v1/namespaces/${enc(ns)}/messengers`);
+  const bots = d.bots;
+  const usable = [...bots.filter((b) => b.enabled !== false), ...(d.hub_bots || [])];
+  const evLabel = Object.fromEntries(d.channel_events.map((e) => [e.id, e.label]));
+  const channels = d.channels || [];
+  const rows = channels.map((c) => {
+    const on = h("input", { type: "checkbox", checked: c.enabled, "aria-label": "Enabled" });
+    on.addEventListener("change", async () => {
+      try { await api("PATCH", `/api/v1/namespaces/${enc(ns)}/messenger-channels/${enc(c.id)}`, { enabled: on.checked }); toast(on.checked ? "Resumed" : "Paused"); }
+      catch (e) { toast(e.message, true); on.checked = !on.checked; }
+    });
+    return h("tr", {},
+      h("td", {}, h("div", { class: "cell-main" }, h("span", {}, c.name || c.chat), h("span", { class: "mono muted" }, `${KIND_LABELS[c.kind] || c.kind} · ${c.chat}`))),
+      h("td", {}, h("div", { class: "row" }, c.events.map((e) => h("span", { class: "tag", title: evLabel[e] || e }, e)))),
+      h("td", {}, h("label", { class: "check" }, on, "on")),
+      h("td", { class: "num" }, act("Remove", async () => {
+        if (!confirm(`Stop posting to ${c.name || c.chat}?`)) return;
+        await api("DELETE", `/api/v1/namespaces/${enc(ns)}/messenger-channels/${enc(c.id)}`);
+        render();
+      }, { cls: "btn-quiet btn-danger" })));
+  });
+  return [
+    h("section", { class: "section" },
+      sectionHead("Team channels",
+        usable.length ? h("button", { class: "btn btn-primary", type: "button", on: { click: () => channelDialog(ns, usable, d.channel_events) } }, icon("plus"), "Add a channel") : null),
+      h("p", { class: "dim" }, "A group chat or channel that follows this namespace. Personal notifications are set by each person in Notifications"),
+      rows.length ? h("table", { class: "table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Channel"), h("th", {}, "Events"), h("th", {}, "Posting"), h("th", {}, ""))),
+        h("tbody", {}, rows)) : h("div", { class: "empty" }, usable.length ? "No channels yet" : "Add a bot first, or ask a hub admin for a hub-wide one")),
+    h("section", { class: "section" },
+      sectionHead("Bots of this namespace",
+        h("button", { class: "btn", type: "button", on: { click: () => botDialog(`/api/v1/namespaces/${enc(ns)}/messenger-bots`, d.kinds) } }, icon("plus"), "Add a bot")),
+      (d.hub_bots || []).length ? h("p", { class: "note" }, `Hub-wide bots work here too: ${d.hub_bots.map((b) => `${b.name} (${KIND_LABELS[b.kind] || b.kind})`).join(", ")}`) : null,
+      bots.length ? h("div", { class: "cards" }, bots.map((b) => botCard(b, d.kinds))) : h("div", { class: "empty" }, "No bots of its own")),
+  ];
+}
+
+function channelDialog(ns, bots, events) {
+  const bot = select(bots.map((b) => [b.id, `${KIND_LABELS[b.kind] || b.kind} · ${b.name}`]), bots[0].id);
+  const chat = input({ class: "input mono" });
+  const name = input({ placeholder: "#shop-dev" });
+  const defaults = ["tasks", "negotiations", "plan"];
+  const boxes = events.map((e) => [e.id, h("input", { type: "checkbox", checked: defaults.includes(e.id) })]);
+  const hint = h("small", {});
+  const hints = {
+    telegram: ["-1001234567890", "Add the bot to the group first; the id starts with -100"],
+    slack: ["C0123ABCD", "Channel id from its details; invite the bot to the channel"],
+    discord: ["123456789012345678", "Channel id (Developer Mode → Copy Channel ID); the bot must see the channel"],
+    matrix: ["!abcdef:example.org", "Room id; the bot joins on its own if it is invited"],
+  };
+  const setHint = () => {
+    const k = (bots.find((b) => b.id === bot.value) || {}).kind;
+    const [ph, text] = hints[k] || ["", ""];
+    chat.placeholder = ph;
+    hint.textContent = text;
+  };
+  bot.addEventListener("change", setHint);
+  setHint();
+  const note = h("p", { class: "note" });
+  openDialog({
+    title: "Add a team channel",
+    body: [h("div", { class: "form-grid" },
+      field("Bot", bot), h("label", { class: "field" }, h("span", {}, "Chat"), chat, hint),
+      h("div", { class: "wide" }, field("Name", name))),
+    h("div", { class: "check-list" }, boxes.map(([id, box]) => h("label", { class: "check" }, box, (events.find((e) => e.id === id) || {}).label || id))),
+    note],
+    actions: (close) => {
+      const ok = h("button", { class: "btn btn-primary", type: "button" }, "Add and send a test");
+      ok.addEventListener("click", () => busy(ok, async () => {
+        try {
+          const r = await api("POST", `/api/v1/namespaces/${enc(ns)}/messenger-channels`, {
+            bot_id: bot.value, chat: chat.value.trim(), name: name.value.trim(), events: boxes.filter(([, b]) => b.checked).map(([id]) => id),
+          });
+          close();
+          toast(r.test_message === "sent" ? "Added; a test message is in the chat" : `Added, but the test failed: ${r.test_message}`, r.test_message !== "sent");
+          render();
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      }));
+      return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
+    },
+  });
+  chat.focus();
+}
+
+// ---------- secrets in HashiCorp Vault ----------
+
+const SECRET_STATUS = { pending: "waiting", applied: "written", rejected: "rejected", expired: "expired", failed: "failed", conflict: "changed meanwhile" };
+
+async function secretsTab(ns, plan) {
+  const d = await api("GET", `/api/v1/namespaces/${enc(ns)}/secrets`);
+  const me = state.me.principal;
+  const pending = d.requests.filter((r) => r.status === "pending" && r.requested_by === me);
+  const rows = d.requests.map((r) => h("tr", {},
+    h("td", { class: "dim nowrap" }, ago(r.created_at)),
+    h("td", { class: "mono" }, `${r.vault}:${r.path}`),
+    h("td", {}, r.summary),
+    h("td", { class: "mono dim" }, r.agent ? `${r.requested_by} · ${r.agent}` : r.requested_by),
+    h("td", { class: r.status === "applied" ? "ok" : r.status === "failed" ? "err" : "dim" },
+      SECRET_STATUS[r.status] || r.status,
+      r.decided_by ? h("div", { class: "muted" }, `${r.decided_by}${r.decided_via ? ` via ${r.decided_via}` : ""}`) : null,
+      r.error ? h("div", { class: "err" }, r.error) : null)));
+  const parts = [
+    pending.length ? h("section", { class: "section" }, sectionHead("Waiting for you"),
+      h("div", { class: "inbox-list" }, pending.map((x) => secretRequestCard({ ...x, namespace: ns })))) : null,
+    h("section", { class: "section" }, sectionHead(d.can_manage ? "Change requests" : "Your models' change requests"),
+      h("p", { class: "dim" }, "Models read secrets under the paths below and ask to change them; the person behind the model approves each change"),
+      rows.length ? h("table", { class: "table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Asked"), h("th", {}, "Secret"), h("th", {}, "Change"), h("th", {}, "By"), h("th", {}, "Result"))),
+        h("tbody", {}, rows)) : h("div", { class: "empty" }, "No change requests yet")),
+  ];
+  if (!d.can_manage) return parts;
+  const vaultCards = d.vaults.map((v) => vaultCard(ns, v));
+  const scopeRows = d.scopes.map((s) => h("tr", {},
+    h("td", { class: "mono" }, `${s.vault}:${s.path}`),
+    h("td", { class: "dim" }, s.read_role),
+    h("td", { class: "dim" }, s.write_role === "nobody" ? "nobody (read-only)" : s.write_role),
+    h("td", { class: "dim" }, s.principals && s.principals.length ? s.principals.join(", ") : "everyone with the role"),
+    h("td", { class: "dim" }, s.description),
+    h("td", { class: "num" }, act("Remove", async () => {
+      if (!confirm(`Models lose access to ${s.vault}:${s.path}. Remove?`)) return;
+      await api("DELETE", `/api/v1/namespaces/${enc(ns)}/secret-scopes/${enc(s.id)}`);
+      render();
+    }, { cls: "btn-quiet btn-danger" }))));
+  const audit = h("div", {});
+  parts.push(
+    h("section", { class: "section" }, sectionHead("Vaults",
+      h("button", { class: "btn", type: "button", on: { click: () => vaultDialog(ns) } }, icon("plus"), "Connect a vault")),
+    vaultCards.length ? h("div", { class: "cards" }, vaultCards) : h("div", { class: "empty" }, "No vault connected")),
+    h("section", { class: "section" }, sectionHead("What models can reach",
+      d.vaults.length ? h("button", { class: "btn", type: "button", on: { click: () => scopeDialog(ns, d.vaults) } }, icon("plus"), "Add a path") : null),
+    scopeRows.length ? h("table", { class: "table" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Path"), h("th", {}, "Read"), h("th", {}, "Ask to change"), h("th", {}, "Who"), h("th", {}, "About"), h("th", {}, ""))),
+      h("tbody", {}, scopeRows)) : h("div", { class: "empty" }, "Nothing yet: models see no secret until a path is added here")),
+    h("section", { class: "section" }, sectionHead("Audit",
+      act("Show the log", async () => {
+        const a = await api("GET", `/api/v1/namespaces/${enc(ns)}/secret-audit?limit=200`);
+        fill(audit, a.entries.length ? h("table", { class: "table" },
+          h("thead", {}, h("tr", {}, h("th", {}, "When"), h("th", {}, "Who"), h("th", {}, "Action"), h("th", {}, "Secret"), h("th", {}, "Fields"), h("th", {}, "Detail"))),
+          h("tbody", {}, a.entries.map((e) => h("tr", {},
+            h("td", { class: "dim nowrap" }, stamp(e.at)), h("td", { class: "mono dim" }, e.agent ? `${e.who} · ${e.agent}` : e.who),
+            h("td", {}, e.action), h("td", { class: "mono" }, `${e.vault || ""}:${e.path || ""}`),
+            h("td", { class: "dim" }, (e.fields || []).join(", ")), h("td", { class: "dim" }, e.detail || ""))))) : h("div", { class: "empty" }, "Nothing read or changed yet"));
+      }, { cls: "btn-quiet", iconName: "eye" })),
+    audit));
+  return parts;
+}
+
+function vaultCard(ns, v) {
+  const c = v.config;
+  return h("article", { class: "card" },
+    h("div", { class: "card-head" }, icon("lock", "icon-18"), h("h4", {}, v.name), h("span", { class: "head-actions muted" }, v.enabled ? `KV v${c.kv_version}` : "paused")),
+    h("dl", { class: "kv" },
+      h("dt", {}, "Address"), h("dd", { class: "mono" }, c.address),
+      h("dt", {}, "Mount"), h("dd", { class: "mono" }, c.prefix ? `${c.mount}/${c.prefix}` : c.mount),
+      c.namespace ? h("dt", {}, "Vault namespace") : null, c.namespace ? h("dd", { class: "mono" }, c.namespace) : null,
+      h("dt", {}, "Sign-in"), h("dd", {}, c.auth === "approle" ? `AppRole ${c.role_id || ""}` : "token"),
+      h("dt", {}, "Credential"), h("dd", { class: "mono" }, v.credential || "not set"),
+      v.last_error ? h("dt", {}, "Error") : null, v.last_error ? h("dd", { class: "err" }, v.last_error) : null),
+    h("div", { class: "row" },
+      act("Test", async () => { const r = await api("POST", `/api/v1/namespaces/${enc(ns)}/vaults/${enc(v.id)}/test`); toast(r.ok ? r.detail : `Failed: ${r.detail}`, !r.ok); }, { cls: "btn-quiet", iconName: "play" }),
+      act(v.enabled ? "Pause" : "Resume", async () => { await api("PATCH", `/api/v1/namespaces/${enc(ns)}/vaults/${enc(v.id)}`, { enabled: !v.enabled }); render(); }, { cls: "btn-quiet" }),
+      act("Edit", async () => vaultDialog(ns, v), { cls: "btn-quiet", iconName: "pencil" }),
+      act("Delete", async () => {
+        if (!confirm(`Disconnect ${v.name}? Its paths and pending requests go too; nothing is deleted in Vault`)) return;
+        await api("DELETE", `/api/v1/namespaces/${enc(ns)}/vaults/${enc(v.id)}`);
+        render();
+      }, { cls: "btn-quiet btn-danger", iconName: "trash-2" })));
+}
+
+function vaultDialog(ns, existing) {
+  const c = existing ? existing.config : { mount: "secret", kv_version: 2, prefix: "", auth: "token", approle_mount: "approle" };
+  const name = input({ value: existing ? existing.name : "main", class: "input mono" });
+  const address = input({ value: c.address || "", class: "input mono", placeholder: "https://vault.example.com:8200" });
+  const mount = input({ value: c.mount || "secret", class: "input mono" });
+  const kv = select([["2", "KV v2 (versioned)"], ["1", "KV v1"]], String(c.kv_version || 2));
+  const prefix = input({ value: c.prefix || "", class: "input mono", placeholder: "teams/shop" });
+  const vns = input({ value: c.namespace || "", class: "input mono", placeholder: "admin/shop" });
+  const auth = select([["token", "Token"], ["approle", "AppRole"]], c.auth || "token");
+  const roleId = input({ value: c.role_id || "", class: "input mono" });
+  const approleMount = input({ value: c.approle_mount || "approle", class: "input mono" });
+  const secret = input({ type: "password", autocomplete: "off", class: "input mono", placeholder: existing ? `unchanged (${existing.credential || "not set"})` : "" });
+  const approleBox = h("div", { class: "form-grid" });
+  const secretLabel = h("span", {});
+  const draw = () => {
+    const ar = auth.value === "approle";
+    fill(approleBox, ar ? [field("Role id", roleId), field("AppRole mount", approleMount)] : null);
+    secretLabel.textContent = ar ? "Secret id" : "Token";
+  };
+  auth.addEventListener("change", draw);
+  draw();
+  const note = h("p", { class: "note" }, "Give the hub a policy that reads and writes only the paths models may reach");
+  openDialog({
+    title: existing ? `Edit ${existing.name}` : "Connect a HashiCorp Vault",
+    wide: true,
+    body: [h("div", { class: "form-grid" },
+      field("Name", name, "Models refer to it by this name"), field("Address", address),
+      field("KV mount", mount), field("Engine", kv),
+      field("Only under", prefix, "Paths outside it are never reachable; empty = the whole mount"), field("Vault namespace", vns, "Enterprise or HCP only"),
+      field("Sign-in", auth), h("label", { class: "field" }, secretLabel, secret, h("small", {}, "Stored encrypted, never shown again"))),
+    approleBox, note],
+    actions: (close) => {
+      const ok = h("button", { class: "btn btn-primary", type: "button" }, existing ? "Save and test" : "Connect and test");
+      ok.addEventListener("click", () => busy(ok, async () => {
+        const config = {
+          address: address.value.trim(), mount: mount.value.trim() || "secret", kv_version: Number(kv.value), prefix: prefix.value.trim(),
+          namespace: vns.value.trim() || undefined, auth: auth.value,
+          role_id: auth.value === "approle" ? roleId.value.trim() : undefined, approle_mount: approleMount.value.trim() || "approle",
+        };
+        try {
+          let id;
+          if (existing) {
+            await api("PATCH", `/api/v1/namespaces/${enc(ns)}/vaults/${enc(existing.id)}`, { name: name.value.trim(), config, secret: secret.value || undefined });
+            id = existing.id;
+          } else {
+            id = (await api("POST", `/api/v1/namespaces/${enc(ns)}/vaults`, { name: name.value.trim(), config, secret: secret.value })).vault.id;
+          }
+          const t = await api("POST", `/api/v1/namespaces/${enc(ns)}/vaults/${enc(id)}/test`);
+          if (t.ok) { close(); toast(t.detail); render(); }
+          else { note.className = "note bad"; note.textContent = `Saved, but Vault answered: ${t.detail}`; }
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      }));
+      return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
+    },
+  });
+}
+
+function scopeDialog(ns, vaults) {
+  const vault = select(vaults.map((v) => [v.name, v.name]), vaults[0].name);
+  const path = input({ class: "input mono", placeholder: "payments/*" });
+  const read = select(ROLES, "member");
+  const write = select([["nobody", "Nobody (read-only)"], ...ROLES], "member");
+  const who = input({ placeholder: "alice, bob" });
+  const about = input({ placeholder: "Payment provider keys" });
+  const note = h("p", { class: "note" }, "Glob under the vault's prefix: * is one level, ** any depth. Changes always need the requesting model's human");
+  openDialog({
+    title: "Let models reach a path",
+    body: [h("div", { class: "form-grid" },
+      field("Vault", vault), field("Path", path),
+      field("Read", read, "Lowest role that reads"), field("Ask to change", write, "Lowest role that may ask for a change"),
+      field("Only these people", who, "Comma-separated; empty = everyone with the role"), field("About", about)), note],
+    actions: (close) => {
+      const ok = h("button", { class: "btn btn-primary", type: "button" }, "Add");
+      ok.addEventListener("click", () => busy(ok, async () => {
+        try {
+          const list = who.value.split(",").map((x) => x.trim()).filter(Boolean);
+          await api("POST", `/api/v1/namespaces/${enc(ns)}/secret-scopes`, {
+            vault: vault.value, path: path.value.trim(), read_role: read.value, write_role: write.value,
+            principals: list.length ? list : undefined, description: about.value.trim(),
+          });
+          close();
+          render();
+        } catch (e) { note.className = "note bad"; note.textContent = e.message; }
+      }));
+      return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
+    },
+  });
+  path.focus();
+}
+
+// ---------- cache ----------
+
+// [key, label, kind, hint]; kind: bool | secs | bytes | count
+const CACHE_FIELDS = [
+  ["enabled", "Agents may use the cache", "bool"],
+  ["private_enabled", "Each person also gets a private cache", "bool"],
+  ["default_ttl_secs", "Lifetime when the agent gives none", "secs"],
+  ["max_ttl_secs", "Longest lifetime an agent may ask for", "secs"],
+  ["max_value_bytes", "Largest value", "bytes"],
+  ["max_entries_workspace", "Entries in the shared cache", "count"],
+  ["max_entries_private", "Entries in one person's cache", "count"],
+  ["persist_after_hits", "Save to Postgres after this many reads", "count", "Values read again and again survive a Redis restart; 0 = never"],
+  ["persist_ttl_secs", "Lifetime of a saved value", "secs"],
+];
+
+function showSetting(kind, v) {
+  if (kind === "bool") return v ? "yes" : "no";
+  if (kind === "secs") return dur(v);
+  if (kind === "bytes") return bytes(v);
+  return String(v);
+}
+
+// Returns { node, value() } for a settings form; `base` fills it, `hintOf(key)` adds a hint.
+function settingsForm(fields, base, hintOf) {
+  const controls = {};
+  const node = h("div", { class: "form-grid" }, fields.map(([key, label, kind, extra]) => {
+    if (kind === "bool") {
+      const box = h("input", { type: "checkbox", checked: base[key] });
+      controls[key] = () => box.checked;
+      return h("label", { class: "check" }, box, h("span", {}, label, hintOf(key) ? h("small", { class: "muted" }, ` · ${hintOf(key)}`) : null));
+    }
+    const el = input({ class: "input mono", value: kind === "secs" ? dur(base[key]) : String(base[key]) });
+    controls[key] = () => {
+      const v = kind === "secs" ? secs(el.value) : Number(el.value.trim());
+      if (v === null || !Number.isFinite(v) || v < 0) throw new Error(`${label}: write a number${kind === "secs" ? " like 90s, 15m, 2h or 7d" : ""}`);
+      return v;
+    };
+    return field(label, el, [extra, hintOf(key)].filter(Boolean).join(". "));
+  }));
+  return { node, value: () => Object.fromEntries(Object.entries(controls).map(([k, f]) => [k, f()])) };
+}
+
+async function cacheTab(ns, plan) {
+  const d = await api("GET", `/api/v1/namespaces/${enc(ns)}/cache`);
+  const s = d.settings;
+  const eff = s.effective;
+  const st = d.stats;
+  const reads = st.instance.hits + st.instance.misses;
+  const privateTotal = st.private.reduce((n, p) => n + p.entries, 0);
+  const stat = (label, value, key = false) =>
+    h("div", { class: "stat" }, h("div", { class: "stat-label" }, label), h("div", { class: `stat-value${key ? " key" : ""}` }, value));
+  const parts = [
+    h("section", { class: "section stats" },
+      stat("Shared entries", st.workspace.entries),
+      stat("Private entries", privateTotal),
+      stat("Saved to Postgres", st.workspace.in_postgres + st.private.reduce((n, p) => n + p.in_postgres, 0)),
+      stat("Hit rate on this instance", reads ? `${Math.round((st.instance.hits / reads) * 100)}%` : "–", true)),
+    h("p", { class: "note" }, `Storage: ${st.backend === "redis" ? "Redis; values read often are also kept in Postgres" : "Postgres only (the hub runs without Redis)"}. ${d.enabled ? "" : "The cache is off in this namespace."}`),
+  ];
+  if (d.can_manage) {
+    const form = settingsForm(CACHE_FIELDS, eff, (k) => (s.overridden.includes(k) ? `hub default ${showSetting(CACHE_FIELDS.find((f) => f[0] === k)[2], s.defaults[k])}` : ""));
+    parts.push(h("section", { class: "section" }, sectionHead("Settings for this namespace",
+      act("Use the hub defaults", async () => {
+        if (!confirm("Drop this namespace's own cache settings?")) return;
+        await api("PUT", `/api/v1/namespaces/${enc(ns)}/cache/settings`, Object.fromEntries(CACHE_FIELDS.map(([k]) => [k, null])));
+        toast("Back to the hub defaults");
+        render();
+      }, { cls: "btn-quiet" })),
+    form.node,
+    h("div", { class: "row" }, act("Save", async () => {
+      const v = form.value();
+      // Equal to the hub default = no override, so later changes of the default apply here.
+      const body = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, x === s.defaults[k] ? null : x]));
+      await api("PUT", `/api/v1/namespaces/${enc(ns)}/cache/settings`, body);
+      toast("Saved");
+      render();
+    }, { cls: "btn-primary" }))));
+  } else {
+    parts.push(h("section", { class: "section" }, sectionHead("Settings"),
+      h("dl", { class: "kv" }, CACHE_FIELDS.map(([k, label, kind]) => [h("dt", {}, label), h("dd", {}, showSetting(kind, eff[k]))]))));
+  }
+  const entries = (scope, data, canClear) => {
+    const list = (data && data.entries) || [];
+    const known = list.some((e) => e.written_by);
+    const rows = list.map((e) => h("tr", {},
+      h("td", { class: "mono" }, e.key),
+      known ? h("td", { class: "mono dim" }, e.written_by || "") : null,
+      known ? h("td", { class: "num" }, e.hits ?? "") : null,
+      h("td", { class: "dim" }, st.backend !== "redis" ? "Postgres" : e.persisted ? "Redis + Postgres" : "Redis"),
+      h("td", { class: "dim" }, e.expires_at ? until(e.expires_at) : "no expiry"),
+      h("td", { class: "num" }, h("div", { class: "row end" },
+        act("View", async () => {
+          const r = await api("GET", `/api/v1/namespaces/${enc(ns)}/cache/${scope}/entry?key=${enc(e.key)}`);
+          openDialog({ title: e.key, wide: true, body: [r.note ? h("p", { class: "note" }, r.note) : null, h("pre", { class: "code-block" }, r.found === false ? "Expired" : JSON.stringify(r.value, null, 2))] });
+        }, { cls: "btn-quiet", iconName: "eye" }),
+        scope === "private" || plan.your_role !== "viewer" ? act("Delete", async () => {
+          await api("DELETE", `/api/v1/namespaces/${enc(ns)}/cache/${scope}/entry?key=${enc(e.key)}`);
+          render();
+        }, { cls: "btn-quiet btn-danger" }) : null))));
+    return h("section", { class: "section" },
+      sectionHead(scope === "workspace" ? `Shared · ${data && data.total ? data.total : 0}` : `Yours · ${data && data.total ? data.total : 0}`,
+        canClear && list.length ? act("Clear", async () => {
+          if (!confirm(scope === "workspace" ? "Remove every shared entry of this namespace?" : "Remove every entry of your private cache?")) return;
+          const r = await api("POST", `/api/v1/namespaces/${enc(ns)}/cache/${scope}/clear`);
+          toast(`Removed ${r.removed ?? "all"}`);
+          render();
+        }, { cls: "btn-quiet btn-danger" }) : null),
+      rows.length ? h("table", { class: "table" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Key"), known ? h("th", {}, "Written by") : null, known ? h("th", { class: "num" }, "Reads") : null,
+          h("th", {}, "Kept in"), h("th", {}, "Expires"), h("th", {}, ""))),
+        h("tbody", {}, rows)) : h("div", { class: "empty" }, scope === "workspace" ? "Nothing shared yet. Agents use cache_set and cache_get" : "Your models keep nothing private here yet"));
+  };
+  parts.push(entries("workspace", d.workspace, d.can_manage));
+  if (eff.private_enabled) parts.push(entries("private", d.private, true));
+  return parts;
+}
+
+// ---------- hub settings (hub admins) ----------
+
+async function hubPage() {
+  const [bots, cache] = await Promise.all([api("GET", "/api/v1/messenger-bots"), api("GET", "/api/v1/settings/cache")]);
+  const head = h("header", { class: "page-head" },
+    h("div", {}, h("h1", { class: "page-title" }, "Hub settings"), h("div", { class: "page-sub" }, "Bots every namespace can use and the cache defaults")));
+  const fields = [...CACHE_FIELDS, ["hub_ttl_secs", "Hub's own caches (accounts, roles, plans)", "secs", "Shorter = changes reach every hub instance sooner"]];
+  const form = settingsForm(fields, cache.defaults, (k) => (cache.defaults[k] !== cache.builtin[k] ? `built-in ${showSetting(fields.find((f) => f[0] === k)[2], cache.builtin[k])}` : ""));
+  return {
+    node: h("div", {}, head, h("div", { class: "content" },
+      h("section", { class: "section" }, sectionHead("Messenger bots",
+        h("button", { class: "btn btn-primary", type: "button", on: { click: () => botDialog("/api/v1/messenger-bots", bots.kinds) } }, icon("plus"), "Add a bot")),
+      h("p", { class: "dim" }, "People link their accounts to these bots in Notifications; namespace admins post team channels through them"),
+      bots.bots.length ? h("div", { class: "cards" }, bots.bots.map((b) => botCard(b, bots.kinds))) : h("div", { class: "empty" }, "No bots yet")),
+      h("section", { class: "section" }, sectionHead("Cache defaults",
+        act("Built-in values", async () => {
+          if (!confirm("Go back to the built-in cache defaults?")) return;
+          await api("PUT", "/api/v1/settings/cache", cache.builtin);
+          toast("Saved");
+          render();
+        }, { cls: "btn-quiet" })),
+      h("p", { class: "dim" }, `Storage: ${cache.backend === "redis" ? "Redis, with values read often also kept in Postgres" : "Postgres only (the hub runs without Redis)"}. Namespaces without their own settings use these`),
+      form.node,
+      h("div", { class: "row" }, act("Save", async () => {
+        await api("PUT", "/api/v1/settings/cache", form.value());
+        toast("Saved");
+        render();
+      }, { cls: "btn-primary" }))))),
+  };
 }
 
 boot();

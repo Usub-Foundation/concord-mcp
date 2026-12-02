@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{
-    Config, ExtIssue, MAX_PAGES, TResult, Tracker, TrackerError, check_status, parse_ts, rfc3339_z, trim_base,
+    Config, ExtIssue, MAX_PAGES, NewIssue, TResult, Tracker, TrackerError, check_status, parse_ts, rfc3339_z, trim_base,
 };
 use crate::error::HubError;
 use crate::model::Priority;
@@ -192,6 +192,51 @@ impl Tracker for Linear {
             return Err(TrackerError::Other(format!("Linear did not move {key} to done")));
         }
         Ok(())
+    }
+
+    async fn create(&self, n: &NewIssue) -> TResult<ExtIssue> {
+        let d = self
+            .gql(
+                "query($key: String!, $labels: [String!]) { teams(filter: { key: { eq: $key } }) { nodes { id } }
+                   issueLabels(filter: { name: { in: $labels } }, first: 100) { nodes { id name } } }",
+                json!({ "key": self.team, "labels": n.labels }),
+            )
+            .await?;
+        let team = d["teams"]["nodes"][0]["id"]
+            .as_str()
+            .ok_or_else(|| TrackerError::NotFound(format!("team {} is not visible to this key", self.team)))?;
+        let mut label_ids: Vec<String> = vec![];
+        for l in &n.labels {
+            if let Some(id) = d["issueLabels"]["nodes"]
+                .as_array()
+                .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|name| name.eq_ignore_ascii_case(l))))
+                && let Some(id) = id["id"].as_str()
+                && !label_ids.iter().any(|x| x == id)
+            {
+                label_ids.push(id.to_string());
+            }
+        }
+        let mut input = json!({ "teamId": team, "title": n.title, "description": n.body, "labelIds": label_ids });
+        if let Some(p) = n.priority {
+            input["priority"] = json!(match p {
+                Priority::P0 => 1,
+                Priority::P1 => 2,
+                Priority::P2 => 3,
+                Priority::P3 => 4,
+            });
+        }
+        let d = self
+            .gql(
+                &format!(
+                    "mutation($input: IssueCreateInput!) {{ issueCreate(input: $input) {{ success issue {{ {ISSUE_FIELDS} }} }} }}"
+                ),
+                json!({ "input": input }),
+            )
+            .await?;
+        if d["issueCreate"]["success"].as_bool() != Some(true) {
+            return Err(TrackerError::Other("Linear did not create the issue".into()));
+        }
+        Self::issue(&d["issueCreate"]["issue"]).ok_or_else(|| TrackerError::Other("unexpected issue payload".into()))
     }
 }
 

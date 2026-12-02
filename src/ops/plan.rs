@@ -391,6 +391,26 @@ pub fn to_markdown(p: &PlanData) -> String {
     out
 }
 
+/// The plan as `get_plan` returns it, cached per namespace and event seq (any change in the
+/// namespace moves the seq, so a cached plan is never older than the hub cache TTL allows).
+pub async fn cached(hub: &crate::hub::Hub, ns: &str, include_closed: bool, markdown: bool) -> Result<Value> {
+    let seq: Option<(i64,)> =
+        sqlx::query_as("SELECT event_seq FROM namespaces WHERE id = $1").bind(ns).fetch_optional(&hub.pool).await?;
+    let Some((seq,)) = seq else { return Err(crate::error::HubError::not_found(format!("namespace {ns} not found"))) };
+    let key = format!("{ns}:{seq}:{}:{}", include_closed as u8, if markdown { "md" } else { "json" });
+    let (generation, hit) = hub.cache.hub_get("plan", &key).await;
+    if let Some(v) = hit.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()) {
+        return Ok(v);
+    }
+    let mut conn = hub.pool.acquire().await?;
+    let d = load(&mut conn, ns, include_closed).await?;
+    let v =
+        if markdown { json!({ "markdown": to_markdown(&d), "plan_version": d.ns.plan_version }) } else { to_json(&d) };
+    let ttl = hub.cache.hub_settings(&hub.pool).await.hub_ttl_secs as u64;
+    hub.cache.hub_put("plan", generation, &key, &v.to_string(), ttl).await;
+    Ok(v)
+}
+
 pub async fn whoami(conn: &mut PgConnection, ns: &str, member: &str) -> Result<Value> {
     let p = load(conn, ns, false).await?;
     let me = p.members.iter().find(|m| m.id == member).cloned();

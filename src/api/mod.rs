@@ -4,7 +4,12 @@
 //! something through the cookie must carry `X-Concord-UI: 1` (a custom header a cross-site form
 //! cannot send), which together with `SameSite=Strict` closes CSRF.
 
+pub mod cache;
 pub mod connectors;
+pub mod inbox;
+pub mod me;
+pub mod messengers;
+pub mod secrets;
 
 use std::sync::Arc;
 
@@ -21,7 +26,7 @@ use crate::access::{self, Actor, Grant};
 use crate::clock::parse_duration;
 use crate::error::HubError;
 use crate::http::{Gate, SESSION_COOKIE, bearer, json_error, json_response, session_cookie, status_of};
-use crate::model::{NewTask, Role, TaskKind, TaskStatus};
+use crate::model::{NewTask, Role, TaskKind, TaskStatus, TokenScope};
 use crate::ops::{self, admin, import, negotiate::NegotiationFilter, tasks::TaskFilter};
 use crate::token;
 
@@ -92,6 +97,20 @@ fn need_read(a: &Actor, ns: &str) -> Result<(), ApiError> {
     }
 }
 
+/// Who reads a namespace page. Unlike `Gate::enter` it never joins the namespace: a hub admin
+/// looking around must not become a member (and a participant of negotiations) by reading.
+struct Reader {
+    member: String,
+    role: Role,
+}
+
+fn reader(a: &Actor, ns: &str) -> Result<Reader, ApiError> {
+    let role = a
+        .role_in(ns)
+        .ok_or_else(|| ApiError(HubError::not_found(format!("namespace {ns} not found or not accessible"))))?;
+    Ok(Reader { member: a.principal.clone(), role })
+}
+
 fn need_admin(a: &Actor, ns: &str) -> Result<(), ApiError> {
     need_read(a, ns)?;
     if a.can_admin(ns) { Ok(()) } else { Err(forbidden("only admins of this namespace can do that")) }
@@ -119,6 +138,11 @@ pub fn router() -> Router<Arc<Gate>> {
         .route("/api/v1/principals/{id}/tokens", post(issue_token))
         .route("/api/v1/tokens/{id}", delete(revoke_token))
         .merge(connectors::router())
+        .merge(inbox::router())
+        .merge(me::router())
+        .merge(cache::router())
+        .merge(secrets::router())
+        .merge(messengers::router())
 }
 
 // ---------- session ----------
@@ -146,16 +170,25 @@ async fn login(State(gate): State<Arc<Gate>>, Json(body): Json<LoginBody>) -> Re
         Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "unauthorized", "this is not a valid token"),
         Err(e) => return ApiError(e).into_response(),
     };
+    if !actor.scope.ui() {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "agent_token",
+            "this token belongs to a model and works only for MCP; sign in with your own token",
+        );
+    }
     let sid = token::generate();
     let now = gate.hub.now();
-    let stored =
-        sqlx::query("INSERT INTO ui_sessions (id_hash, principal_id, created_at, expires_at) VALUES ($1, $2, $3, $4)")
-            .bind(token::hash(&sid))
-            .bind(&actor.principal)
-            .bind(now)
-            .bind(now + time::Duration::hours(12))
-            .execute(&gate.hub.pool)
-            .await;
+    let stored = sqlx::query(
+        "INSERT INTO ui_sessions (id_hash, principal_id, created_at, expires_at, scope) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(token::hash(&sid))
+    .bind(&actor.principal)
+    .bind(now)
+    .bind(now + time::Duration::hours(12))
+    .bind(actor.scope.as_str())
+    .execute(&gate.hub.pool)
+    .await;
     if let Err(e) = stored {
         return ApiError(HubError::Db(e)).into_response();
     }
@@ -170,7 +203,7 @@ async fn logout(State(gate): State<Arc<Gate>>, headers: axum::http::HeaderMap) -
             .bind(token::hash(&sid))
             .execute(&gate.hub.pool)
             .await;
-        gate.forget();
+        gate.forget().await;
     }
     let mut r = json_response(StatusCode::OK, json!({ "signed_out": true }));
     r.headers_mut().insert(header::SET_COOKIE, cookie(&gate, "", 0));
@@ -185,6 +218,8 @@ async fn me(State(gate): State<Arc<Gate>>, Auth(a): Auth) -> ApiResult {
         "human": a.human,
         "is_admin": a.is_admin,
         "grants": a.grants,
+        "scope": a.scope,
+        "agent": a.agent,
         "namespaces": namespaces,
         "public_url": gate.hub.public_url(),
         "version": env!("CARGO_PKG_VERSION"),
@@ -264,15 +299,13 @@ async fn create_namespace(State(gate): State<Arc<Gate>>, Auth(a): Auth, Json(b):
     };
     let name = if b.name.trim().is_empty() { b.id.clone() } else { b.name.clone() };
     admin::create_namespace(&gate.hub, &b.id, &name, &b.goal, &s, &a.principal).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "created": b.id, "mcp_url": format!("{}/mcp/{}", gate.hub.public_url(), b.id) })))
 }
 
 async fn get_namespace(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(ns): Path<String>) -> ApiResult {
     need_read(&a, &ns)?;
-    let mut conn = gate.hub.pool.acquire().await?;
-    let p = ops::plan::load(&mut conn, &ns, false).await?;
-    let mut v = ops::plan::to_json(&p);
+    let mut v = ops::plan::cached(&gate.hub, &ns, false, false).await?;
     v["your_role"] = json!(a.role_in(&ns));
     v["mcp_url"] = json!(format!("{}/mcp/{}", gate.hub.public_url(), ns));
     Ok(Json(v))
@@ -352,9 +385,8 @@ async fn patch_namespace(
 
 async fn plan_md(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(ns): Path<String>) -> Result<Response, ApiError> {
     need_read(&a, &ns)?;
-    let mut conn = gate.hub.pool.acquire().await?;
-    let p = ops::plan::load(&mut conn, &ns, false).await?;
-    let mut r = ops::plan::to_markdown(&p).into_response();
+    let v = ops::plan::cached(&gate.hub, &ns, false, true).await?;
+    let mut r = v["markdown"].as_str().unwrap_or_default().to_string().into_response();
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/markdown; charset=utf-8"));
     Ok(r)
 }
@@ -534,7 +566,7 @@ async fn events(
 ) -> ApiResult {
     need_read(&a, &ns)?;
     let rows: Vec<crate::model::Event> = sqlx::query_as(
-        "SELECT seq, at, actor, kind, entity, summary, data FROM events
+        "SELECT seq, at, actor, agent, kind, entity, summary, data FROM events
          WHERE namespace_id = $1 AND (audience IS NULL OR audience ? $2) AND ($3::bigint IS NULL OR seq < $3)
          ORDER BY seq DESC LIMIT $4",
     )
@@ -605,7 +637,7 @@ async fn add_member(
         },
     )
     .await?;
-    gate.forget();
+    gate.forget().await;
     let mut v = json!({ "added": b.id, "namespace": ns, "new_principal": token.is_some() });
     if let Some(t) = token {
         v["token"] = json!(t);
@@ -627,7 +659,7 @@ async fn set_member_role(
 ) -> ApiResult {
     need_admin(&a, &ns)?;
     access::set_grant(&gate.hub, &id, &ns, b.role).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "principal": id, "namespace": ns, "role": b.role })))
 }
 
@@ -638,7 +670,7 @@ async fn remove_member(
 ) -> ApiResult {
     need_admin(&a, &ns)?;
     let v = admin::remove_member(&gate.hub, &ns, &id).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(v))
 }
 
@@ -784,7 +816,7 @@ async fn patch_principal(
         }
         access::deactivate(&gate.hub, &id).await?;
     }
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "principal": access::principal_view(&gate.hub.pool, &id).await? })))
 }
 
@@ -798,7 +830,7 @@ async fn put_grant(
         return Err(forbidden(&format!("you cannot give access to {ns}")));
     }
     access::set_grant(&gate.hub, &id, &ns, b.role).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "principal": access::principal_view(&gate.hub.pool, &id).await? })))
 }
 
@@ -811,7 +843,7 @@ async fn delete_grant(
         return Err(forbidden(&format!("you cannot change access to {ns}")));
     }
     access::remove_grant(&gate.hub, &id, &ns).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "principal": access::principal_view(&gate.hub.pool, &id).await? })))
 }
 
@@ -819,6 +851,9 @@ async fn delete_grant(
 struct TokenBody {
     #[serde(default)]
     label: String,
+    /// "full" (default) or "human": a web-only token that approves secret changes.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 async fn issue_token(
@@ -828,11 +863,25 @@ async fn issue_token(
     body: Option<Json<TokenBody>>,
 ) -> ApiResult {
     target(&gate, &a, &id).await?;
-    let label = body.map(|Json(b)| b.label).unwrap_or_default();
-    let (token_id, raw) = access::issue_token(&gate.hub, &id, &label, &a.principal).await?;
+    let b = body.map(|Json(b)| b).unwrap_or_default();
+    let scope = match b.scope.as_deref() {
+        None | Some("full") => TokenScope::Full,
+        // A human token approves secret changes the person's models ask for: only hub admins
+        // hand out the first one (after that the person issues their own).
+        Some("human") if a.is_admin => TokenScope::Human,
+        Some("human") => return Err(forbidden("only hub admins issue human tokens to other people")),
+        Some(other) => {
+            return Err(ApiError(HubError::invalid(format!("unknown token scope {other:?} (full or human)"))));
+        }
+    };
+    let (token_id, raw) = access::issue_token_with(&gate.hub, &id, &b.label, &a.principal, scope, None).await?;
+    if scope == TokenScope::Human {
+        return Ok(Json(json!({ "token_id": token_id, "token": raw, "scope": "human" })));
+    }
     Ok(Json(json!({
         "token_id": token_id,
         "token": raw,
+        "scope": "full",
         "connections": access::connections(&gate.hub, &id, &raw).await?,
     })))
 }
@@ -842,6 +891,6 @@ async fn revoke_token(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(id): Pa
     target(&gate, &a, &owner).await?;
     access::revoke_token(&gate.hub, &id).await?;
     sqlx::query("DELETE FROM mcp_sessions WHERE member_id = $1").bind(&owner).execute(&gate.hub.pool).await?;
-    gate.forget();
+    gate.forget().await;
     Ok(Json(json!({ "revoked": id })))
 }

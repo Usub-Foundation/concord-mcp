@@ -274,3 +274,47 @@ async fn humans_and_agents_import_task_lists(pool: PgPool) {
     assert_eq!(v["count"], 2);
     assert_eq!(v["proposals"].as_array().unwrap().len(), 1, "{v}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reading_never_joins_and_human_tokens_come_from_hub_admins(pool: PgPool) {
+    let env = Env::new(pool).await;
+    let api = Api::new(&env);
+    let root = principal(&env, "root", true, &[]).await;
+    let joined = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM members WHERE namespace_id = $1 AND id = 'root'")
+            .bind(NS)
+            .fetch_one(&env.hub.pool)
+            .await
+            .unwrap();
+        n
+    };
+    // A hub admin looking around (plan, cache, secrets, inbox) does not become a member.
+    for path in [
+        format!("/api/v1/namespaces/{NS}"),
+        format!("/api/v1/namespaces/{NS}/cache"),
+        format!("/api/v1/namespaces/{NS}/secrets"),
+    ] {
+        let (s, v, _) = api.call("GET", &path, Cred::Bearer(&root), None).await;
+        assert_eq!(s, 200, "{path}: {v:#}");
+    }
+    let (s, _, _) = api.call("GET", "/api/v1/inbox", Cred::Bearer(&root), None).await;
+    assert_eq!(s, 200);
+    assert_eq!(joined().await, 0, "reading must not join the namespace");
+
+    // Human tokens (they approve secret changes) for someone else: hub admins only.
+    let nsadmin = principal(&env, "nsadmin", false, &[(NS, Role::Admin)]).await;
+    let body = json!({ "label": "web", "scope": "human" });
+    let (s, _, _) = api.call("POST", "/api/v1/principals/bob/tokens", Cred::Bearer(&nsadmin), Some(body.clone())).await;
+    assert_eq!(s, 403);
+    let (s, full, _) = api.call("POST", "/api/v1/principals/bob/tokens", Cred::Bearer(&nsadmin), None).await;
+    assert_eq!((s, full["scope"].as_str()), (200, Some("full")));
+    let (s, v, _) = api.call("POST", "/api/v1/principals/bob/tokens", Cred::Bearer(&root), Some(body)).await;
+    assert_eq!((s, v["scope"].as_str()), (200, Some("human")), "{v:#}");
+    let human = v["token"].as_str().unwrap();
+    let (_, me, _) = api.call("GET", "/api/v1/me", Cred::Bearer(human), None).await;
+    assert_eq!((me["principal"].as_str(), me["scope"].as_str()), (Some("bob"), Some("human")));
+    assert_ne!(mcp_status(&env, &format!("/mcp/{NS}"), human).await, 200, "a human token never opens MCP");
+    let (s, _, _) =
+        api.call("POST", "/api/v1/principals/bob/tokens", Cred::Bearer(&root), Some(json!({ "scope": "agent" }))).await;
+    assert_eq!(s, 400);
+}

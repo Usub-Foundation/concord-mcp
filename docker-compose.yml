@@ -1,4 +1,4 @@
-# concord-mcp: Postgres + hub + Caddy (automatic HTTPS).
+# concord-mcp: Postgres + Redis + hub + Caddy (automatic HTTPS).
 #   cp .env.example .env   # set CONCORD_DOMAIN, CONCORD_DB_PASSWORD, CONCORD_MEMBERS
 #   docker compose up -d
 #   docker compose exec hub sh -c 'cat /data/invites/*.txt'    # one invite per member
@@ -21,10 +21,25 @@ services:
       retries: 20
     restart: unless-stopped
 
+  # Caches (hub lookups, agent cache). Values agents read again and again are also kept in
+  # Postgres, so a lost Redis only costs a few cache misses.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "60", "100", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
   hub:
     image: ${CONCORD_IMAGE:-ghcr.io/usub-foundation/concord-mcp:latest}
     depends_on:
       db:
+        condition: service_healthy
+      redis:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://concord:${CONCORD_DB_PASSWORD}@db:5432/concord
@@ -35,8 +50,11 @@ services:
       CONCORD_INIT_NAME: ${CONCORD_NAMESPACE_NAME:-}
       CONCORD_INIT_GOAL: ${CONCORD_GOAL:-}
       CONCORD_INIT_MEMBERS: ${CONCORD_MEMBERS:-}
-      # Encrypts tracker credentials. Empty: a key is created in the data volume (/data/secret.key).
+      # Encrypts tracker, Vault and messenger credentials. Empty: a key is created in the data
+      # volume (/data/secret.key).
       CONCORD_SECRET_KEY: ${CONCORD_SECRET_KEY:-}
+      # Set CONCORD_REDIS_URL= (empty) in .env to run without Redis.
+      CONCORD_REDIS_URL: ${CONCORD_REDIS_URL-redis://redis:6379/0}
     volumes:
       - data:/data
     ports:
@@ -61,6 +79,7 @@ services:
 
 volumes:
   pg:
+  redis:
   data:
   caddy_data:
   caddy_config:

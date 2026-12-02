@@ -10,7 +10,7 @@ use sqlx::types::Json;
 use time::OffsetDateTime;
 use tokio_util::sync::CancellationToken;
 
-use super::{Config, ExtIssue, Kind, Tracker, TrackerError, crypto};
+use super::{Config, ExtIssue, Kind, NewIssue, Tracker, TrackerError, crypto, marker_of};
 use crate::clock::rfc3339;
 use crate::error::{HubError, Result};
 use crate::hub::{Hub, Op};
@@ -456,6 +456,7 @@ pub async fn sync_one(hub: &Hub, ns: &str, id: &str, force: bool) -> Result<Valu
                             .await?;
                             match link {
                                 Some(link) => refresh(op, &row, link, issue, &mut report).await?,
+                                None if link_exported(op, &row, issue).await? => {}
                                 None if cfg.auto_import && issue.open => {
                                     import_issue(op, &row, &cfg, issue, &row.actor()).await?;
                                     report.imported += 1;
@@ -519,11 +520,223 @@ pub async fn attach(hub: &Hub, ns: &str, id: &str, reference: &str, by: &str) ->
             if let Some((task_id,)) = existing {
                 return Ok(json!({ "already_linked": true, "task": op.task(&task_id).await? }));
             }
+            if link_exported(op, &row, &issue).await? {
+                let (task_id,): (String,) =
+                    sqlx::query_as("SELECT task_id FROM task_links WHERE connector_id = $1 AND external_id = $2")
+                        .bind(&row.id)
+                        .bind(&issue.external_id)
+                        .fetch_one(&mut *op.tx)
+                        .await?;
+                return Ok(json!({ "already_linked": true, "task": op.task(&task_id).await? }));
+            }
             let task = import_issue(op, &row, &cfg, &issue, &by).await?;
             Ok(json!({ "already_linked": false, "task": task }))
         })
     })
     .await
+}
+
+/// An issue concord created for one of its tasks (it carries the marker): link it to that task
+/// instead of importing a copy. Returns whether the issue is handled.
+async fn link_exported(op: &mut Op, row: &ConnectorRow, issue: &ExtIssue) -> Result<bool> {
+    let Some((ns, task_id)) = marker_of(&issue.body) else { return Ok(false) };
+    if ns != op.ns.id || op.find_task(&task_id).await?.is_none() {
+        return Ok(false);
+    }
+    insert_link(op, &row.id, &task_id, issue).await?;
+    Ok(true)
+}
+
+async fn insert_link(op: &mut Op, connector: &str, task_id: &str, issue: &ExtIssue) -> Result<bool> {
+    let r = sqlx::query(
+        "INSERT INTO task_links (namespace_id, task_id, connector_id, external_id, external_key, url, external_open,
+                                 external_state, external_updated_at, linked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING",
+    )
+    .bind(&op.ns.id)
+    .bind(task_id)
+    .bind(connector)
+    .bind(&issue.external_id)
+    .bind(&issue.key)
+    .bind(&issue.url)
+    .bind(issue.open)
+    .bind(&issue.state)
+    .bind(issue.updated_at)
+    .bind(op.now)
+    .execute(&mut *op.tx)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+#[derive(serde::Serialize, Deserialize)]
+struct ExportPayload {
+    title: String,
+    body: String,
+    labels: Vec<String>,
+    bug: bool,
+    priority: Option<crate::model::Priority>,
+}
+
+impl ExportPayload {
+    fn of(ns: &str, cfg: &Config, t: &Task) -> ExportPayload {
+        let mut body = t.description.trim().to_string();
+        if !t.acceptance.trim().is_empty() {
+            body.push_str(&format!("\n\nAcceptance:\n{}", t.acceptance.trim()));
+        }
+        if !body.is_empty() {
+            body.push_str("\n\n");
+        }
+        body.push_str(&format!("---\nCreated from concord task {} in {ns}. {} {ns}/{}", t.id, super::MARKER, t.id));
+        let bug = t.kind == TaskKind::Bug.as_str();
+        let mut labels: Vec<String> = vec![];
+        let extra = if bug { cfg.bug_labels.first().cloned() } else { None };
+        for l in cfg.labels.iter().chain(cfg.export.labels.iter()).cloned().chain(extra) {
+            if !l.trim().is_empty() && !labels.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
+                labels.push(l.trim().to_string());
+            }
+        }
+        ExportPayload {
+            title: t.title.clone(),
+            body,
+            labels,
+            bug,
+            priority: crate::model::Priority::parse(&t.priority),
+        }
+    }
+}
+
+/// Queues the creation of a tracker issue for a task (in the caller's transaction). Returns
+/// false when the task is already linked to an issue or already queued.
+pub async fn queue_export(op: &mut Op, connector: &str, cfg: &Config, task: &Task) -> Result<bool> {
+    let linked: Option<(String,)> =
+        sqlx::query_as("SELECT external_key FROM task_links WHERE namespace_id = $1 AND task_id = $2")
+            .bind(&op.ns.id)
+            .bind(&task.id)
+            .fetch_optional(&mut *op.tx)
+            .await?;
+    if linked.is_some() {
+        return Ok(false);
+    }
+    let payload = ExportPayload::of(&op.ns.id.clone(), cfg, task);
+    let r = sqlx::query(
+        "INSERT INTO connector_outbox (connector_id, namespace_id, task_id, external_id, external_key, action, body,
+                                       dedup_key, next_attempt_at, created_at)
+         VALUES ($1, $2, $3, '', '', 'create', $4, $5, $6, $6) ON CONFLICT (dedup_key) DO NOTHING",
+    )
+    .bind(connector)
+    .bind(&op.ns.id)
+    .bind(&task.id)
+    .bind(serde_json::to_string(&payload)?)
+    .bind(format!("{connector}:{}:create", task.id))
+    .bind(op.now)
+    .execute(&mut *op.tx)
+    .await?;
+    Ok(r.rows_affected() > 0)
+}
+
+/// A task entered the plan: export it where a connector asks for its area.
+pub async fn on_task_created(op: &mut Op, task: &Task) -> Result<()> {
+    if task.status() == TaskStatus::Proposed {
+        return Ok(());
+    }
+    let rows: Vec<(String, Json<Value>)> = sqlx::query_as(
+        "SELECT id, config FROM connectors WHERE namespace_id = $1 AND enabled AND secret_enc IS NOT NULL ORDER BY created_at",
+    )
+    .bind(&op.ns.id)
+    .fetch_all(&mut *op.tx)
+    .await?;
+    for (id, cfg) in rows {
+        let Ok(cfg) = serde_json::from_value::<Config>(cfg.0) else { continue };
+        if cfg.export.covers(task.area.as_deref()) {
+            queue_export(op, &id, &cfg, task).await?;
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Pushes a task to a tracker (the namespace's only connector when `connector` is None), then
+/// delivers it right away. Returns the link when the issue exists.
+pub async fn push(hub: &Hub, ns: &str, connector: Option<&str>, task_id: &str, by: &str) -> Result<Value> {
+    let rows: Vec<ConnectorRow> =
+        sqlx::query_as("SELECT * FROM connectors WHERE namespace_id = $1 AND enabled ORDER BY created_at")
+            .bind(ns)
+            .fetch_all(&hub.pool)
+            .await?;
+    let row = match connector {
+        Some(c) => rows
+            .into_iter()
+            .find(|r| r.id == c)
+            .ok_or_else(|| HubError::not_found(format!("connector {c} not found or switched off")))?,
+        None => {
+            let mut rows = rows;
+            match rows.len() {
+                0 => {
+                    return Err(HubError::invalid(
+                        "this namespace has no tracker connector; an admin adds one in the web UI",
+                    ));
+                }
+                1 => rows.remove(0),
+                _ => {
+                    return Err(HubError::invalid(format!(
+                        "pick a connector: {}",
+                        rows.iter().map(|r| format!("{} ({})", r.id, r.name)).collect::<Vec<_>>().join(", ")
+                    )));
+                }
+            }
+        }
+    };
+    let cfg = row.config()?;
+    let (task_id, by) = (task_id.to_string(), by.to_string());
+    let connector_id = row.id.clone();
+    let queued = hub
+        .write(ns, &by.clone(), {
+            let task_id = task_id.clone();
+            move |op| {
+                Box::pin(async move {
+                    let t = op.task(&task_id).await?;
+                    let queued = queue_export(op, &connector_id, &cfg, &t).await?;
+                    if queued {
+                        op.emit(
+                            "task.export_queued",
+                            Some(&t.id),
+                            None,
+                            format!("{} goes to {} (asked by {by})", task_ref(&t), row.name),
+                            json!({ "connector_id": connector_id }),
+                        )
+                        .await?;
+                    }
+                    Ok(queued)
+                })
+            }
+        })
+        .await?;
+    deliver_due(hub).await?;
+    let link: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT connector_id, external_key, url FROM task_links WHERE namespace_id = $1 AND task_id = $2",
+    )
+    .bind(ns)
+    .bind(&task_id)
+    .fetch_optional(&hub.pool)
+    .await?;
+    let failed: Option<(Option<String>,)> = sqlx::query_as(
+        "SELECT last_error FROM connector_outbox WHERE namespace_id = $1 AND task_id = $2 AND action = 'create' AND done_at IS NULL",
+    )
+    .bind(ns)
+    .bind(&task_id)
+    .fetch_optional(&hub.pool)
+    .await?;
+    Ok(match link {
+        Some((c, key, url)) => {
+            json!({ "linked": true, "newly_created": queued, "connector_id": c, "external_key": key, "url": url })
+        }
+        None => json!({
+            "linked": false,
+            "queued": true,
+            "error": failed.and_then(|f| f.0),
+            "hint": "the hub keeps retrying; the link appears on the task once the tracker accepts it",
+        }),
+    })
 }
 
 /// (id, task, issue key, action, attempts, last error, delivered at)
@@ -623,6 +836,7 @@ struct OutboxRow {
     id: i64,
     connector_id: String,
     namespace_id: String,
+    task_id: String,
     external_id: String,
     external_key: String,
     action: String,
@@ -640,7 +854,7 @@ pub async fn deliver_due(hub: &Hub) -> Result<usize> {
         "UPDATE connector_outbox SET next_attempt_at = $1 + interval '5 minutes', attempts = attempts + 1
          WHERE id IN (SELECT id FROM connector_outbox WHERE done_at IS NULL AND next_attempt_at <= $1 AND attempts < $2
                       ORDER BY id LIMIT 50 FOR UPDATE SKIP LOCKED)
-         RETURNING id, connector_id, namespace_id, external_id, external_key, action, body, attempts",
+         RETURNING id, connector_id, namespace_id, task_id, external_id, external_key, action, body, attempts",
     )
     .bind(now)
     .bind(MAX_ATTEMPTS)
@@ -649,23 +863,77 @@ pub async fn deliver_due(hub: &Hub) -> Result<usize> {
     let mut rows = rows;
     rows.sort_by_key(|r| r.id);
     let mut delivered = 0;
-    let mut clients: std::collections::HashMap<String, Result<Box<dyn Tracker>>> = std::collections::HashMap::new();
+    type Client = Result<(Box<dyn Tracker>, ConnectorRow)>;
+    let mut clients: std::collections::HashMap<String, Client> = std::collections::HashMap::new();
     for r in rows {
         if !clients.contains_key(&r.connector_id) {
             let t = match load(&hub.pool, &r.namespace_id, &r.connector_id).await {
-                Ok(row) => tracker(hub, &row),
+                Ok(row) => tracker(hub, &row).map(|t| (t, row)),
                 Err(e) => Err(e),
             };
             clients.insert(r.connector_id.clone(), t);
         }
+        let mut created: Option<ExtIssue> = None;
         let result = match clients.get(&r.connector_id) {
-            Some(Ok(t)) => match r.action.as_str() {
+            Some(Ok((t, _))) => match r.action.as_str() {
                 "comment" => t.comment(&r.external_id, &r.external_key, &r.body).await,
+                "create" => {
+                    let linked: Option<(String,)> =
+                        sqlx::query_as("SELECT external_key FROM task_links WHERE namespace_id = $1 AND task_id = $2")
+                            .bind(&r.namespace_id)
+                            .bind(&r.task_id)
+                            .fetch_optional(&hub.pool)
+                            .await?;
+                    if linked.is_some() {
+                        Ok(())
+                    } else {
+                        match serde_json::from_str::<ExportPayload>(&r.body) {
+                            Ok(p) => {
+                                let n = NewIssue {
+                                    title: p.title,
+                                    body: p.body,
+                                    labels: p.labels,
+                                    bug: p.bug,
+                                    priority: p.priority,
+                                };
+                                t.create(&n).await.map(|i| created = Some(i))
+                            }
+                            Err(e) => Err(TrackerError::Invalid(format!("bad export payload: {e}"))),
+                        }
+                    }
+                }
                 _ => t.complete(&r.external_id, &r.external_key).await,
             },
             Some(Err(e)) => Err(TrackerError::Other(e.to_string())),
             None => Err(TrackerError::Other("connector missing".into())),
         };
+        if let (Some(issue), Some(Ok((_, row)))) = (created, clients.get(&r.connector_id)) {
+            let (row, task_id) = (row.clone(), r.task_id.clone());
+            let res = hub
+                .write(&r.namespace_id, &row.actor(), move |op| {
+                    Box::pin(async move {
+                        insert_link(op, &row.id, &task_id, &issue).await?;
+                        let Some(t) = op.find_task(&task_id).await? else { return Ok(()) };
+                        let label = row.kind()?.label();
+                        op.emit(
+                            "task.exported",
+                            Some(&t.id),
+                            None,
+                            format!("{} is now {label} {}", task_ref(&t), issue.key),
+                            json!({ "connector_id": row.id, "external_key": issue.key, "url": issue.url }),
+                        )
+                        .await?;
+                        if t.status() == TaskStatus::Done {
+                            on_task_change(op, &t, TaskEvent::Done, &t.assignee.clone().unwrap_or_default()).await?;
+                        }
+                        Ok(())
+                    })
+                })
+                .await;
+            if let Err(e) = res {
+                tracing::warn!(connector = %r.connector_id, task = %r.task_id, error = %e, "linking an exported issue failed");
+            }
+        }
         match result {
             Ok(()) => {
                 delivered += 1;

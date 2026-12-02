@@ -43,6 +43,8 @@ impl Hub {
         sqlx::query("DELETE FROM mcp_sessions WHERE updated_at < now() - interval '7 days'")
             .execute(&self.pool)
             .await?;
+        crate::cache::sweep(self).await?;
+        crate::secrets::sweep(self).await?;
         Ok(report)
     }
 }

@@ -122,6 +122,50 @@ pub struct Config {
     pub milestone: Option<String>,
     #[serde(default)]
     pub writeback: Writeback,
+    /// Creating tracker issues for concord tasks.
+    #[serde(default)]
+    pub export: Export,
+}
+
+/// Export of concord tasks to the tracker.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Export {
+    /// Create an issue for every new task in these areas automatically ("*" = every area,
+    /// empty = only tasks pushed by hand).
+    #[serde(default)]
+    pub areas: Vec<String>,
+    /// Extra labels for exported issues (the connector's import labels are always added, so the
+    /// issue stays in sync).
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl Export {
+    pub fn covers(&self, area: Option<&str>) -> bool {
+        self.areas.iter().any(|a| a == "*" || Some(a.as_str()) == area)
+    }
+}
+
+/// A new issue made from a concord task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewIssue {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub bug: bool,
+    pub priority: Option<Priority>,
+}
+
+/// Marker in the body of exported issues: `concord-task: <namespace>/<task id>`. Import links
+/// such an issue to its task instead of creating a second one.
+pub const MARKER: &str = "concord-task:";
+
+pub fn marker_of(body: &str) -> Option<(String, String)> {
+    let pos = body.rfind(MARKER)?;
+    let rest = body[pos + MARKER.len()..].trim_start();
+    let token: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != ')' && *c != '<').collect();
+    let (ns, id) = token.split_once('/')?;
+    (!ns.is_empty() && !id.is_empty()).then(|| (ns.to_string(), id.to_string()))
 }
 
 /// An issue as concord sees it.
@@ -186,6 +230,8 @@ pub trait Tracker: Send + Sync {
     async fn comment(&self, external_id: &str, key: &str, body: &str) -> TResult<()>;
     /// Close the issue or move it to a done state.
     async fn complete(&self, external_id: &str, key: &str) -> TResult<()>;
+    /// Create an issue.
+    async fn create(&self, issue: &NewIssue) -> TResult<ExtIssue>;
 }
 
 pub const MAX_PAGES: usize = 20;

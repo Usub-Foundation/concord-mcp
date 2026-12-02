@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{
-    Config, ExtIssue, MAX_PAGES, TResult, Tracker, TrackerError, check_status, parse_ts, rfc3339_z, trim_base,
+    Config, ExtIssue, MAX_PAGES, NewIssue, TResult, Tracker, TrackerError, check_status, parse_ts, rfc3339_z, trim_base,
 };
 use crate::error::HubError;
 use crate::model::Priority;
@@ -144,6 +144,14 @@ impl Tracker for GitHub {
         let body = json!({ "state": "closed", "state_reason": "completed" });
         check_status(self.req(reqwest::Method::PATCH, &path).json(&body).send().await?, "close").await?;
         Ok(())
+    }
+
+    async fn create(&self, n: &NewIssue) -> TResult<ExtIssue> {
+        let path = format!("{}/issues", self.repo_path());
+        let body = json!({ "title": n.title, "body": n.body, "labels": n.labels });
+        let r = check_status(self.req(reqwest::Method::POST, &path).json(&body).send().await?, "create issue").await?;
+        let v: Value = r.json().await?;
+        Self::issue(&v).ok_or_else(|| TrackerError::Other("unexpected issue payload".into()))
     }
 }
 

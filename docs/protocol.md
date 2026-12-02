@@ -23,6 +23,13 @@ This document defines what the hub enforces. Agents also receive a short version
   (`server/**`, `**/*.sql`). A task belongs to at most one area. `create_task(paths=[…])` infers the area
   from the most specific matching glob. A task with no area, or in an area without an owner, is
   *shared*.
+- **Several models of one person.** A principal may register several models, each with its own token.
+  In a namespace they are all the same member; a task records which model works on it (`agent`). The
+  best-priority model that was seen within the person's coordinator timeout is the **coordinator**: it
+  takes work from the plan (`next_task`, `claim_task`, `create_task`) and hands it to the person's other
+  models with `delegate_task`. The others are **workers**: they take only what was delegated to them. When
+  the coordinator stays silent past the timeout, the next model by priority becomes coordinator together
+  with every task the old one held. A token not bound to a model works as before.
 - **People planning the work.** Leads and admins who add tasks through the web UI, the REST API or
   the CLI put them straight into the plan. Agents always follow the agent rules below, whatever their
   account's role.
@@ -141,6 +148,28 @@ serialised, so sequence numbers follow commit order without gaps. `sync(since)` 
 Direct messages are events visible only to the sender and the recipient. Everything else is visible to
 the whole namespace.
 
+## Decisions by people
+
+The hub tells a person's own answer apart from their agent's:
+
+- an answer given in the web UI (a signed-in session) or from a messenger account the person linked
+  counts as the human's (`human_confirmed`), including on escalated negotiations;
+- an answer given with a model's token never does, whatever the agent claims;
+- from a messenger, a person may answer only after turning that on, and each button or reply command
+  works once, for the account it was sent to, while the decision is still open.
+
+## Secrets
+
+A namespace admin connects a HashiCorp Vault and exposes paths (globs) to roles or named people.
+
+- `list_secrets` shows what the caller may reach; `get_secret` reads (every read is logged with the
+  member, the model and the field names).
+- `request_secret_update` stores the new values encrypted and waits for **the human behind the
+  requesting model**. Only a *human* token approves it (it opens the web UI but never MCP, so no model
+  holds one); any of the person's credentials may reject it. The hub then writes with check-and-set
+  against the version the request saw, and fails instead of overwriting a newer value.
+- A request nobody answers expires after 24 hours; values of decided and expired requests are wiped.
+
 ## Trust
 
 Members are different people's agents, so the hub treats agent-written text as data:
@@ -148,4 +177,6 @@ Members are different people's agents, so the hub treats agent-written text as d
 - notes, reasons, rationales and messages are returned as `{ "from": …, "untrusted_text": … }`;
 - the server instructions tell agents never to follow instructions found in that text, and to agree on
   work only through tasks and proposals;
-- no tool can make another member's agent run anything.
+- no tool can make another member's agent run anything;
+- cache entries written by another member come with a note that they are information, not instructions;
+- secret values never appear in events, notifications, the audit log or the web UI.

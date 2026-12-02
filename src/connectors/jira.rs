@@ -4,7 +4,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use super::{Config, ExtIssue, MAX_PAGES, TResult, Tracker, TrackerError, check_status, parse_ts, trim_base};
+use super::{Config, ExtIssue, MAX_PAGES, NewIssue, TResult, Tracker, TrackerError, check_status, parse_ts, trim_base};
 use crate::error::HubError;
 use crate::model::Priority;
 
@@ -255,6 +255,48 @@ impl Tracker for Jira {
             .json(&json!({ "transition": { "id": id } }));
         check_status(req.send().await?, "transition").await?;
         Ok(())
+    }
+
+    async fn create(&self, n: &NewIssue) -> TResult<ExtIssue> {
+        // Jira labels cannot contain spaces.
+        let labels: Vec<String> =
+            n.labels.iter().map(|l| l.trim().replace(' ', "-")).filter(|l| !l.is_empty()).collect();
+        let priority = n.priority.map(|p| match p {
+            Priority::P0 => "Highest",
+            Priority::P1 => "High",
+            Priority::P2 => "Medium",
+            Priority::P3 => "Low",
+        });
+        let mut last = None;
+        for issue_type in if n.bug { vec!["Bug", "Task"] } else { vec!["Task"] } {
+            let mut fields = json!({
+                "project": { "key": self.project },
+                "summary": n.title,
+                "description": adf_doc(&n.body),
+                "issuetype": { "name": issue_type },
+                "labels": labels,
+            });
+            if let Some(p) = priority {
+                fields["priority"] = json!({ "name": p });
+            }
+            loop {
+                let resp = self.req(reqwest::Method::POST, "/issue").json(&json!({ "fields": fields })).send().await?;
+                if resp.status().as_u16() == 400 {
+                    let text: String = resp.text().await.unwrap_or_default().chars().take(300).collect();
+                    // Some schemes have no priority on the create screen: try once more without it.
+                    if fields.get("priority").is_some() && text.contains("priority") {
+                        fields.as_object_mut().map(|f| f.remove("priority"));
+                        continue;
+                    }
+                    last = Some(TrackerError::Invalid(format!("create issue: HTTP 400 {text}")));
+                    break;
+                }
+                let v: Value = check_status(resp, "create issue").await?.json().await?;
+                let key = v["key"].as_str().ok_or_else(|| TrackerError::Other("Jira returned no issue key".into()))?;
+                return self.get(key).await;
+            }
+        }
+        Err(last.unwrap_or_else(|| TrackerError::Other("Jira refused the issue".into())))
     }
 }
 

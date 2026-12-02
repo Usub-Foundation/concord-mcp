@@ -56,30 +56,21 @@ struct Bucket {
 }
 
 pub const SESSION_COOKIE: &str = "concord_session";
-const CACHE_TTL: Duration = Duration::from_secs(15);
+
+/// Cache class of identities and roles (bumped on every access change).
+pub const ID_CLASS: &str = "id";
+
+/// (namespace, member, agent) that opened an MCP session.
+type SessionOwner = (String, String, Option<String>);
 
 /// Authentication state shared by MCP, REST and UI routes.
 pub struct Gate {
     pub hub: Arc<Hub>,
     pub sessions: PgSessionStore,
     pub cfg: HttpConfig,
-    actors: Mutex<HashMap<String, (Option<Actor>, Instant)>>,
-    members: Mutex<HashMap<(String, String), (Caller, Instant)>>,
-    session_owner: Mutex<HashMap<String, (String, String)>>,
+    session_owner: Mutex<HashMap<String, SessionOwner>>,
+    agent_seen: Mutex<HashMap<(String, String), Instant>>,
     buckets: Mutex<HashMap<String, Bucket>>,
-}
-
-fn cached<K: std::hash::Hash + Eq, V: Clone>(map: &Mutex<HashMap<K, (V, Instant)>>, key: &K) -> Option<V> {
-    let map = map.lock().expect("cache");
-    map.get(key).filter(|(_, at)| at.elapsed() < CACHE_TTL).map(|(v, _)| v.clone())
-}
-
-fn remember<K: std::hash::Hash + Eq, V>(map: &Mutex<HashMap<K, (V, Instant)>>, key: K, value: V) {
-    let mut map = map.lock().expect("cache");
-    if map.len() > 50_000 {
-        map.clear();
-    }
-    map.insert(key, (value, Instant::now()));
 }
 
 impl Gate {
@@ -88,61 +79,83 @@ impl Gate {
             hub,
             sessions,
             cfg,
-            actors: Mutex::new(HashMap::new()),
-            members: Mutex::new(HashMap::new()),
             session_owner: Mutex::new(HashMap::new()),
+            agent_seen: Mutex::new(HashMap::new()),
             buckets: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Drops cached identities on this instance (call after access changes). Other instances
-    /// pick changes up within the cache TTL.
-    pub fn forget(&self) {
-        self.actors.lock().expect("cache").clear();
-        self.members.lock().expect("cache").clear();
+    /// Drops cached identities and roles (call after access changes). With Redis every hub
+    /// instance stops using them at once; without it, other instances follow within 15 s.
+    pub async fn forget(&self) {
+        self.hub.cache.bump(ID_CLASS).await;
+    }
+
+    async fn id_get<T: serde::de::DeserializeOwned>(&self, key: &str) -> (Option<String>, Option<T>) {
+        let (generation, raw) = self.hub.cache.hub_get(ID_CLASS, key).await;
+        (generation, raw.and_then(|r| serde_json::from_str(&r).ok()))
+    }
+
+    async fn id_put<T: serde::Serialize>(&self, generation: Option<String>, key: &str, value: &T) {
+        let ttl = self.hub.cache.hub_settings(&self.hub.pool).await.hub_ttl_secs as u64;
+        if let Ok(raw) = serde_json::to_string(value) {
+            self.hub.cache.hub_put(ID_CLASS, generation, key, &raw, ttl).await;
+        }
     }
 
     pub async fn actor_by_token(&self, raw: &str) -> Result<Option<Actor>, HubError> {
         let key = format!("t:{}", token::hash(raw));
-        if let Some(a) = cached(&self.actors, &key) {
+        let (generation, hit) = self.id_get::<Option<Actor>>(&key).await;
+        if let Some(a) = hit {
             return Ok(a);
         }
         let actor = access::actor_by_token(&self.hub, raw).await?;
-        remember(&self.actors, key, actor.clone());
+        self.id_put(generation, &key, &actor).await;
         Ok(actor)
     }
 
     pub async fn actor_by_session(&self, sid: &str) -> Result<Option<Actor>, HubError> {
         let hash = token::hash(sid);
         let key = format!("s:{hash}");
-        if let Some(a) = cached(&self.actors, &key) {
-            return Ok(a);
+        let (generation, hit) = self.id_get::<Option<Actor>>(&key).await;
+        if let Some(a) = hit {
+            return Ok(a.map(|mut a| {
+                a.via_session = true;
+                a
+            }));
         }
         let now = self.hub.now();
-        let row: Option<(String,)> = sqlx::query_as(
+        let row: Option<(String, String)> = sqlx::query_as(
             "UPDATE ui_sessions SET expires_at = GREATEST(expires_at, $2 + interval '12 hours')
-             WHERE id_hash = $1 AND expires_at > $2 RETURNING principal_id",
+             WHERE id_hash = $1 AND expires_at > $2 RETURNING principal_id, scope",
         )
         .bind(&hash)
         .bind(now)
         .fetch_optional(&self.hub.pool)
         .await?;
         let actor = match row {
-            Some((p,)) => access::actor_by_id(&self.hub.pool, &p).await?,
+            Some((p, scope)) => access::actor_by_id(&self.hub.pool, &p).await?.map(|mut a| {
+                a.scope = crate::model::TokenScope::parse(&scope).unwrap_or(crate::model::TokenScope::Full);
+                a
+            }),
             None => None,
         };
-        remember(&self.actors, key, actor.clone());
-        Ok(actor)
+        self.id_put(generation, &key, &actor).await;
+        Ok(actor.map(|mut a| {
+            a.via_session = true;
+            a
+        }))
     }
 
     /// The actor as a member of `ns` (membership is created on first access).
     pub async fn enter(&self, actor: &Actor, ns: &str) -> Result<Caller, HubError> {
-        let key = (actor.principal.clone(), ns.to_string());
-        if let Some(c) = cached(&self.members, &key) {
+        let key = format!("m:{}:{}:{ns}", actor.principal, actor.agent.as_deref().unwrap_or(""));
+        let (generation, hit) = self.id_get::<Caller>(&key).await;
+        if let Some(c) = hit {
             return Ok(c);
         }
         let caller = access::enter(&self.hub, actor, ns).await?;
-        remember(&self.members, key, caller.clone());
+        self.id_put(generation, &key, &caller).await;
         Ok(caller)
     }
 
@@ -163,7 +176,36 @@ impl Gate {
         }
     }
 
-    async fn session_owner(&self, sid: &str) -> Result<Option<(String, String)>, sqlx::Error> {
+    /// Marks the caller's model as online (at most every 30 s per model and instance).
+    pub fn touch_agent(&self, caller: &Caller) {
+        let Some(agent) = caller.agent.clone() else { return };
+        let key = (caller.member.clone(), agent);
+        {
+            let mut seen = self.agent_seen.lock().expect("agent cache");
+            if seen.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+                return;
+            }
+            if seen.len() > 50_000 {
+                seen.clear();
+            }
+            seen.insert(key.clone(), Instant::now());
+        }
+        let pool = self.hub.pool.clone();
+        let now = self.hub.now();
+        tokio::spawn(async move {
+            let r = sqlx::query("UPDATE agents SET last_seen_at = $3 WHERE principal_id = $1 AND id = $2")
+                .bind(&key.0)
+                .bind(&key.1)
+                .bind(now)
+                .execute(&pool)
+                .await;
+            if let Err(e) = r {
+                tracing::warn!(error = %e, "marking a model online failed");
+            }
+        });
+    }
+
+    async fn session_owner(&self, sid: &str) -> Result<Option<SessionOwner>, sqlx::Error> {
         if let Some(o) = self.session_owner.lock().expect("session cache").get(sid) {
             return Ok(Some(o.clone()));
         }
@@ -257,7 +299,14 @@ async fn mcp_guard(State(gate): State<Arc<Gate>>, mut req: Request, next: Next) 
     }
     let Some(raw) = bearer(req.headers()) else { return unauthorized() };
     let actor = match gate.actor_by_token(&raw).await {
-        Ok(Some(a)) => a,
+        Ok(Some(a)) if a.scope.mcp() => a,
+        Ok(Some(_)) => {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "human_token",
+                "this token is for the web UI only; give your agent a model token",
+            );
+        }
         Ok(None) => return unauthorized(),
         Err(e) => return unavailable(e),
     };
@@ -280,10 +329,11 @@ async fn mcp_guard(State(gate): State<Arc<Gate>>, mut req: Request, next: Next) 
         Err(HubError::NotFound(m)) => return json_error(StatusCode::NOT_FOUND, "not_found", &m),
         Err(e) => return unavailable(e),
     };
+    gate.touch_agent(&caller);
     let sid = req.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(String::from);
     if let Some(sid) = &sid {
         match gate.session_owner(sid).await {
-            Ok(Some((ns, m))) if ns != caller.namespace || m != caller.member => {
+            Ok(Some((ns, m, agent))) if ns != caller.namespace || m != caller.member || agent != caller.agent => {
                 return json_error(StatusCode::NOT_FOUND, "not_found", "unknown session");
             }
             Ok(_) => {}
@@ -295,7 +345,7 @@ async fn mcp_guard(State(gate): State<Arc<Gate>>, mut req: Request, next: Next) 
     let resp = next.run(req).await;
     if let Some(new_sid) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok())
         && sid.as_deref() != Some(new_sid)
-        && let Err(e) = gate.sessions.bind(new_sid, &caller.namespace, &caller.member).await
+        && let Err(e) = gate.sessions.bind(new_sid, &caller.namespace, &caller.member, caller.agent.as_deref()).await
     {
         tracing::error!(error = %e, "binding session failed");
     }

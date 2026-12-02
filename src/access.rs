@@ -4,27 +4,27 @@
 //! through grants: a namespace id or `*` (every namespace, including future ones), each with a
 //! role. An explicit grant for a namespace wins over `*`. Hub admins reach everything as admin.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
 use crate::error::{HubError, Result};
 use crate::hub::Hub;
-use crate::model::{Caller, Role, ser_opt_ts, ser_ts};
+use crate::model::{Caller, Role, TokenScope, ser_opt_ts, ser_ts};
 use crate::ops::{non_empty, valid_slug};
 use crate::token;
 
 pub const ALL: &str = "*";
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
     pub namespace: String,
     pub role: Role,
 }
 
 /// An authenticated principal with everything needed for permission checks.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Actor {
     pub principal: String,
     pub display_name: String,
@@ -32,6 +32,13 @@ pub struct Actor {
     pub is_admin: bool,
     pub grants: Vec<Grant>,
     pub token_id: Option<String>,
+    /// What the credential may be used for (token scope, or the scope of the token a UI session started with).
+    pub scope: TokenScope,
+    /// The person's model this token belongs to.
+    pub agent: Option<String>,
+    /// Authenticated through a web UI session (set per request, never cached).
+    #[serde(skip)]
+    pub via_session: bool,
 }
 
 impl Actor {
@@ -44,7 +51,21 @@ impl Actor {
             is_admin: true,
             grants: vec![],
             token_id: None,
+            scope: TokenScope::Full,
+            agent: None,
+            via_session: false,
         }
+    }
+
+    /// A person acting through a human-only credential (web UI session of a human token).
+    pub fn is_human_channel(&self) -> bool {
+        self.scope == TokenScope::Human
+    }
+
+    /// The request comes from a person, not from one of their models: a web UI session, or a
+    /// human-only token. A decision made this way counts as the human's own.
+    pub fn human_present(&self) -> bool {
+        (self.via_session && self.scope.ui()) || self.scope == TokenScope::Human
     }
 
     pub fn role_in(&self, ns: &str) -> Option<Role> {
@@ -99,21 +120,35 @@ async fn grants_of(pool: &PgPool, principal: &str) -> Result<Vec<Grant>> {
 
 /// Looks up an active principal by raw bearer token. Returns `None` for unknown or revoked tokens.
 pub async fn actor_by_token(hub: &Hub, raw: &str) -> Result<Option<Actor>> {
-    let row: Option<(String, String, String, bool, String)> = sqlx::query_as(
-        "SELECT p.id, p.display_name, p.human, p.is_admin, t.id FROM tokens t JOIN principals p ON p.id = t.principal_id
-         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND p.active",
+    #[allow(clippy::type_complexity)]
+    let row: Option<(String, String, String, bool, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT p.id, p.display_name, p.human, p.is_admin, t.id, t.scope, t.agent_id
+         FROM tokens t JOIN principals p ON p.id = t.principal_id
+         LEFT JOIN agents a ON a.principal_id = t.principal_id AND a.id = t.agent_id
+         WHERE t.token_hash = $1 AND t.revoked_at IS NULL AND p.active AND (t.agent_id IS NULL OR a.active)",
     )
     .bind(token::hash(raw))
     .fetch_optional(&hub.pool)
     .await?;
-    let Some((principal, display_name, human, is_admin, token_id)) = row else { return Ok(None) };
+    let Some((principal, display_name, human, is_admin, token_id, scope, agent)) = row else { return Ok(None) };
     sqlx::query("UPDATE tokens SET last_used_at = $2 WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $2 - interval '1 minute')")
         .bind(&token_id)
         .bind(hub.now())
         .execute(&hub.pool)
         .await?;
     let grants = grants_of(&hub.pool, &principal).await?;
-    Ok(Some(Actor { principal, display_name, human, is_admin, grants, token_id: Some(token_id) }))
+    let scope = TokenScope::parse(&scope).unwrap_or(TokenScope::Full);
+    Ok(Some(Actor {
+        principal,
+        display_name,
+        human,
+        is_admin,
+        grants,
+        token_id: Some(token_id),
+        scope,
+        agent,
+        via_session: false,
+    }))
 }
 
 pub async fn actor_by_id(pool: &PgPool, principal: &str) -> Result<Option<Actor>> {
@@ -124,7 +159,17 @@ pub async fn actor_by_id(pool: &PgPool, principal: &str) -> Result<Option<Actor>
             .await?;
     let Some((principal, display_name, human, is_admin)) = row else { return Ok(None) };
     let grants = grants_of(pool, &principal).await?;
-    Ok(Some(Actor { principal, display_name, human, is_admin, grants, token_id: None }))
+    Ok(Some(Actor {
+        principal,
+        display_name,
+        human,
+        is_admin,
+        grants,
+        token_id: None,
+        scope: TokenScope::Full,
+        agent: None,
+        via_session: false,
+    }))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,7 +240,7 @@ pub async fn enter(hub: &Hub, actor: &Actor, ns: &str) -> Result<Caller> {
         .bind(hub.now())
         .execute(&hub.pool)
         .await?;
-    Ok(Caller { namespace: ns.to_string(), member: actor.principal.clone(), role })
+    Ok(Caller { namespace: ns.to_string(), member: actor.principal.clone(), role, agent: actor.agent.clone() })
 }
 
 #[derive(Debug, Clone)]
@@ -319,11 +364,27 @@ async fn principal_exists(pool: &PgPool, principal: &str) -> Result<()> {
 
 /// Issues a new token. Returns (token id, raw token); the raw token is shown once.
 pub async fn issue_token(hub: &Hub, principal: &str, label: &str, created_by: &str) -> Result<(String, String)> {
+    issue_token_with(hub, principal, label, created_by, TokenScope::Full, None).await
+}
+
+/// Issues a token with a scope, optionally bound to one of the principal's agents.
+pub async fn issue_token_with(
+    hub: &Hub,
+    principal: &str,
+    label: &str,
+    created_by: &str,
+    scope: TokenScope,
+    agent: Option<&str>,
+) -> Result<(String, String)> {
     principal_exists(&hub.pool, principal).await?;
+    if agent.is_some() && scope != TokenScope::Agent {
+        return Err(HubError::invalid("a token bound to a model must have scope \"agent\""));
+    }
     let raw = token::generate();
     let id = format!("tok_{}", &token::generate()[4..16]);
     sqlx::query(
-        "INSERT INTO tokens (id, principal_id, token_hash, label, created_by, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO tokens (id, principal_id, token_hash, label, created_by, created_at, scope, agent_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(&id)
     .bind(principal)
@@ -331,8 +392,16 @@ pub async fn issue_token(hub: &Hub, principal: &str, label: &str, created_by: &s
     .bind(label.trim().chars().take(100).collect::<String>())
     .bind(created_by)
     .bind(hub.now())
+    .bind(scope.as_str())
+    .bind(agent)
     .execute(&hub.pool)
-    .await?;
+    .await
+    .map_err(|e| match &e {
+        sqlx::Error::Database(d) if d.is_foreign_key_violation() => {
+            HubError::not_found(format!("model {} not found", agent.unwrap_or("")))
+        }
+        _ => HubError::Db(e),
+    })?;
     Ok((id, raw))
 }
 
@@ -393,6 +462,8 @@ pub async fn set_admin(hub: &Hub, principal: &str, is_admin: bool) -> Result<()>
 pub struct TokenView {
     pub id: String,
     pub label: String,
+    pub scope: String,
+    pub agent_id: Option<String>,
     pub created_by: String,
     #[serde(serialize_with = "ser_ts")]
     pub created_at: OffsetDateTime,
@@ -423,7 +494,7 @@ pub async fn principal_view(pool: &PgPool, id: &str) -> Result<PrincipalView> {
         row.ok_or_else(|| HubError::not_found(format!("principal {id} not found")))?;
     let grants = grants_of(pool, &id).await?;
     let tokens: Vec<TokenView> = sqlx::query_as(
-        "SELECT id, label, created_by, created_at, last_used_at, revoked_at FROM tokens WHERE principal_id = $1
+        "SELECT id, label, scope, agent_id, created_by, created_at, last_used_at, revoked_at FROM tokens WHERE principal_id = $1
          ORDER BY created_at DESC",
     )
     .bind(&id)
@@ -486,6 +557,9 @@ mod tests {
             is_admin: admin,
             grants: grants.iter().map(|(n, r)| Grant { namespace: n.to_string(), role: *r }).collect(),
             token_id: None,
+            scope: TokenScope::Full,
+            agent: None,
+            via_session: false,
         }
     }
 

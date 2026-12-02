@@ -27,6 +27,13 @@ struct Cli {
     /// File with that key; created on first use (keep it with the database backups).
     #[arg(long, env = "CONCORD_SECRET_KEY_FILE", global = true, default_value = "secret.key")]
     secret_key_file: std::path::PathBuf,
+    /// Redis for the caches (redis://host:6379/0). Without it, caches stay inside each instance
+    /// and agent cache entries live in Postgres.
+    #[arg(long, env = "CONCORD_REDIS_URL", global = true, hide_env_values = true)]
+    redis_url: Option<String>,
+    /// Prefix of every Redis key (several hubs may share one Redis).
+    #[arg(long, env = "CONCORD_REDIS_PREFIX", global = true, default_value = "concord:")]
+    redis_prefix: String,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -336,6 +343,11 @@ async fn main() -> anyhow::Result<()> {
     let public = non_empty(&cli.public_url);
     let pool = concord_mcp::connect(&url, max_conn).await.context("connecting to Postgres")?;
     let mut hub = Hub::new(pool, Arc::new(SystemClock));
+    if let Some(r) = non_empty(&cli.redis_url) {
+        hub = hub.with_cache(concord_mcp::cache::Cache::redis(&r, &cli.redis_prefix).context("Redis URL")?);
+    } else if matches!(cli.cmd, Cmd::Serve(_)) {
+        tracing::warn!("no --redis-url: caches stay inside this instance and agent cache entries live in Postgres");
+    }
     if matches!(cli.cmd, Cmd::Serve(_) | Cmd::Connector(_)) {
         hub = hub.with_secrets(concord_mcp::connectors::crypto::SecretBox::load(
             cli.secret_key.as_deref(),
@@ -350,6 +362,7 @@ async fn main() -> anyhow::Result<()> {
     let hub = Arc::new(hub);
     hub.migrate().await?;
     let op = access::Actor::operator();
+    let is_serve = matches!(cli.cmd, Cmd::Serve(_));
 
     match cli.cmd {
         Cmd::Migrate => println!("migrations applied"),
@@ -402,7 +415,7 @@ async fn main() -> anyhow::Result<()> {
                 tracing::info!("shutting down");
                 c.cancel();
             });
-            concord_mcp::serve(hub, opts, cancel).await?;
+            concord_mcp::serve(hub.clone(), opts, cancel).await?;
         }
         Cmd::Namespace(NamespaceCmd::Create {
             id,
@@ -571,6 +584,10 @@ async fn main() -> anyhow::Result<()> {
             let v = admin::resolve(&hub, &namespace, &negotiation, round, &note, "operator").await?;
             println!("{}", serde_json::to_string_pretty(&v)?);
         }
+    }
+    if !is_serve {
+        // Access may have changed: running hubs drop their cached identities (Redis).
+        hub.cache.bump(concord_mcp::http::ID_CLASS).await;
     }
     Ok(())
 }

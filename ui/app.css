@@ -342,6 +342,43 @@ dialog[open] { animation: rise 220ms var(--ease); }
 
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
+/* ---------- inbox, task, settings pages ---------- */
+.inbox-list { display: flex; flex-direction: column; gap: 12px; }
+.inbox-item .card-head h4 a { color: var(--text); }
+.inbox-item .rule { margin-top: 0; }
+.inbox-item .changes { margin: 0; }
+.row > .input { width: auto; flex: 0 1 320px; min-width: 0; }
+.row.answer .input { flex: 1 1 260px; }
+.table td .btn { font-family: var(--font); }
+.row.align-end { align-items: flex-end; }
+.form-grid + .row { margin-top: 16px; }
+.row.end { justify-content: flex-end; flex-wrap: nowrap; }
+.end-self { align-self: end; }
+.nowrap { white-space: nowrap; }
+.task-head { display: flex; flex-direction: column; gap: 8px; }
+.task-title { margin: 0; font-size: 22px; line-height: 30px; font-weight: 500; }
+.task-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
+.prose { white-space: pre-wrap; color: var(--text-2); max-width: 72ch; line-height: 22px; }
+.check-list { display: flex; flex-direction: column; gap: 10px; }
+.check-list .check { align-items: flex-start; }
+.check-list .check input { margin-top: 3px; }
+.check > span { display: flex; flex-direction: column; gap: 2px; }
+.check small { font-size: 12px; line-height: 16px; }
+.prefs { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 32px; }
+.prefs > .row { grid-column: 1 / -1; }
+.cards.one { grid-template-columns: 1fr; }
+.code-big { display: flex; align-items: center; gap: 12px; font-size: 24px; letter-spacing: 0.08em; padding: 12px 16px;
+  border: 1px dashed var(--line-strong); border-radius: var(--r-card); justify-content: space-between; }
+.code-block { margin: 0; padding: 12px 14px; border-radius: var(--r-ctl); background: var(--bg); border: 1px solid var(--line);
+  font: 13px/20px var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 60vh; overflow: auto; }
+.card .copyline { max-width: 100%; }
+@media (max-width: 960px) {
+  .task-grid, .prefs { grid-template-columns: 1fr; }
+  .card-head { flex-wrap: wrap; }
+  .card-head h4 { white-space: nowrap; }
+  .card-head .head-actions { margin-left: 0; flex-basis: 100%; }
+}
+
 /* ---------- sign in ---------- */
 .signin { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .signin-form { display: flex; flex-direction: column; justify-content: center; gap: 24px; padding: 64px; max-width: 560px; }
@@ -383,3 +420,4 @@ dialog[open] { animation: rise 220ms var(--ease); }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
 }
+.input.narrow { width: 160px; flex: none; }

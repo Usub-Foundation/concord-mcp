@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use common::{Env, NS};
 use concord_mcp::access::{self, NewPrincipal};
-use concord_mcp::connectors::{self, Config, Kind, engine};
+use concord_mcp::connectors::{self, Config, Kind, NewIssue, engine};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
@@ -318,6 +318,12 @@ async fn gitlab_contract() {
         ("GET", "/api/v4/projects/acme%2Fweb/issues/7") => (200, i2.clone()),
         ("POST", "/api/v4/projects/acme%2Fweb/issues/7/notes") => (201, json!({})),
         ("PUT", "/api/v4/projects/acme%2Fweb/issues/7") => (200, json!({})),
+        ("POST", "/api/v4/projects/acme%2Fweb/issues") => {
+            let mut i = i2.clone();
+            i["iid"] = json!(8);
+            i["title"] = r.body["title"].clone();
+            (201, i)
+        }
         _ => (404, json!({})),
     }))
     .await;
@@ -340,6 +346,21 @@ async fn gitlab_contract() {
     assert_eq!(fake.calls("POST", "/notes")[0].body["body"], "hello");
     t.complete("7", "#7").await.unwrap();
     assert!(fake.calls("PUT", "/issues/7")[0].query.contains("state_event=close"));
+    let created = t.create(&new_issue()).await.unwrap();
+    assert_eq!(created.key, "#8");
+    let post = fake.calls("POST", "/issues").into_iter().find(|r| r.path.ends_with("/issues")).unwrap();
+    assert_eq!(post.body["labels"], "agents,bug");
+    assert_eq!(post.body["description"], "Steps\n\nconcord-task: demo/T-9");
+}
+
+fn new_issue() -> NewIssue {
+    NewIssue {
+        title: "Cart total off by one".into(),
+        body: "Steps\n\nconcord-task: demo/T-9".into(),
+        labels: vec!["agents".into(), "bug".into()],
+        bug: true,
+        priority: Some(concord_mcp::model::Priority::P1),
+    }
 }
 
 #[tokio::test]
@@ -366,6 +387,17 @@ async fn jira_contract() {
             ]}),
         ),
         ("POST", "/rest/api/3/issue/ENG-12/transitions") => (204, json!({})),
+        // This project has no Bug type: the connector falls back to Task.
+        ("POST", "/rest/api/3/issue") if r.body["fields"]["issuetype"]["name"] == "Bug" => {
+            (400, json!({ "errors": { "issuetype": "invalid" } }))
+        }
+        ("POST", "/rest/api/3/issue") => (201, json!({ "id": "10002", "key": "ENG-13" })),
+        ("GET", "/rest/api/3/issue/ENG-13") => {
+            let mut i = i2.clone();
+            i["key"] = json!("ENG-13");
+            i["id"] = json!("10002");
+            (200, i)
+        }
         _ => (404, json!({})),
     }))
     .await;
@@ -389,6 +421,15 @@ async fn jira_contract() {
     assert_eq!(fake.calls("POST", "/comment")[0].body["body"]["type"], "doc");
     t.complete("10001", "ENG-12").await.unwrap();
     assert_eq!(fake.calls("POST", "/transitions")[0].body, json!({ "transition": { "id": "31" } }));
+    let created = t.create(&new_issue()).await.unwrap();
+    assert_eq!(created.key, "ENG-13");
+    let posts: Vec<Rec> =
+        fake.calls("POST", "/rest/api/3/issue").into_iter().filter(|r| r.path == "/rest/api/3/issue").collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[1].body["fields"]["issuetype"]["name"], "Task");
+    assert_eq!(posts[1].body["fields"]["project"]["key"], "ENG");
+    assert_eq!(posts[1].body["fields"]["priority"]["name"], "High");
+    assert_eq!(posts[1].body["fields"]["description"]["type"], "doc");
 }
 
 #[tokio::test]
@@ -410,6 +451,10 @@ async fn linear_contract() {
             json!({ "workflowStates": { "nodes": [{ "id": "done-2", "position": 2.0 }, { "id": "done-1", "position": 1.0 }] } })
         } else if q.contains("issueUpdate") {
             json!({ "issueUpdate": { "success": true } })
+        } else if q.contains("issueCreate") {
+            json!({ "issueCreate": { "success": true, "issue": n2.clone() } })
+        } else if q.contains("issueLabels") {
+            json!({ "teams": { "nodes": [{ "id": "team-1" }] }, "issueLabels": { "nodes": [{ "id": "lab-1", "name": "Agents" }] } })
         } else {
             json!({})
         };
@@ -437,6 +482,16 @@ async fn linear_contract() {
         .find(|r| r.body["query"].as_str().unwrap().contains("issueUpdate"))
         .unwrap();
     assert_eq!(update.body["variables"]["state"], "done-1", "the first completed state");
+    assert_eq!(t.create(&new_issue()).await.unwrap().key, "ENG-5");
+    let create = fake
+        .calls("POST", "/")
+        .into_iter()
+        .find(|r| r.body["query"].as_str().unwrap().contains("issueCreate"))
+        .unwrap();
+    let input = &create.body["variables"]["input"];
+    assert_eq!(input["teamId"], "team-1");
+    assert_eq!(input["labelIds"], json!(["lab-1"]), "labels by name, unknown ones skipped");
+    assert_eq!(input["priority"], 2);
 }
 
 #[tokio::test]
@@ -458,6 +513,13 @@ async fn plane_contract() {
         ("GET", "/api/v1/workspaces/acme/work-items/WEB-12/") => (200, i2.clone()),
         ("POST", "/api/v1/workspaces/acme/projects/p-uuid/work-items/wi-1/comments/") => (201, json!({})),
         ("PATCH", "/api/v1/workspaces/acme/projects/p-uuid/work-items/wi-1/") => (200, json!({})),
+        ("POST", "/api/v1/workspaces/acme/projects/p-uuid/work-items/") => {
+            let mut i = i2.clone();
+            i["id"] = json!("wi-2");
+            i["sequence_id"] = json!(13);
+            i["name"] = r.body["name"].clone();
+            (201, i)
+        }
         _ => (404, json!({})),
     }))
     .await;
@@ -478,4 +540,114 @@ async fn plane_contract() {
     assert_eq!(fake.calls("POST", "/comments/")[0].body["comment_html"], "<p>a &lt; b</p>");
     t.complete("wi-1", "WEB-12").await.unwrap();
     assert_eq!(fake.calls("PATCH", "/work-items/wi-1/")[0].body, json!({ "state": "st-done" }));
+    let created = t.create(&new_issue()).await.unwrap();
+    assert_eq!(created.key, "WEB-13");
+    let post = fake.calls("POST", "/work-items/").into_iter().find(|r| r.path.ends_with("/work-items/")).unwrap();
+    assert_eq!(post.body["description_html"], "<p>Steps</p><p>concord-task: demo/T-9</p>");
+    assert_eq!(post.body["priority"], "high");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tasks_go_to_the_tracker(pool: PgPool) {
+    let env = Env::new(pool.clone()).await;
+    let issues: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let s = issues.clone();
+    let fake = Fake::start(Arc::new(move |r: &Rec| {
+        let mut issues = s.lock().unwrap();
+        match (r.method.as_str(), r.path.as_str()) {
+            ("POST", "/repos/acme/shop/issues") => {
+                let n = issues.len() as u64 + 1;
+                let labels: Vec<&str> =
+                    r.body["labels"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+                let mut i = gh_issue(n, r.body["title"].as_str().unwrap(), &labels, "open", "2030-01-01T09:00:00Z");
+                i["body"] = r.body["body"].clone();
+                issues.push(i.clone());
+                (201, i)
+            }
+            ("GET", "/repos/acme/shop/issues") => (200, json!(issues.clone())),
+            ("POST", p) if p.ends_with("/comments") => (201, json!({ "id": 1 })),
+            ("PATCH", _) => (200, json!({ "state": "closed" })),
+            _ => (404, json!({ "message": "unexpected" })),
+        }
+    }))
+    .await;
+    let con = engine::create(
+        &env.hub,
+        NS,
+        "alice",
+        serde_json::from_value(json!({
+            "kind": "github",
+            "config": {
+                "base_url": fake.base, "project": "acme/shop", "labels": ["agents"], "auto_import": true,
+                "export": { "areas": ["backend"], "labels": ["from-concord"] }
+            },
+            "secret": "ghp_x123456",
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let con_id = con["id"].as_str().unwrap().to_string();
+    let (alice, bob) = (env.agent("alice").await, env.agent("bob").await);
+    let link_of = |task: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>("SELECT external_key, url FROM task_links WHERE task_id = $1")
+                .bind(task)
+                .fetch_optional(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    // Backend tasks go to the tracker by themselves.
+    let t1 =
+        alice.ok("create_task", json!({ "title": "Rate limiter", "area": "backend", "description": "per key" })).await;
+    let t1 = t1["task"]["id"].as_str().unwrap().to_string();
+    engine::deliver_due(&env.hub).await.unwrap();
+    let post = &fake.calls("POST", "/repos/acme/shop/issues")[0];
+    assert_eq!(post.body["title"], "Rate limiter");
+    assert_eq!(post.body["labels"], json!(["agents", "from-concord"]));
+    assert!(post.body["body"].as_str().unwrap().contains(&format!("concord-task: {NS}/{t1}")));
+    assert_eq!(link_of(t1.clone()).await.unwrap().0, "#1");
+
+    // Others only when pushed.
+    let t2 = bob.ok("create_task", json!({ "title": "Broken button", "area": "frontend", "kind": "bug" })).await;
+    let t2 = t2["task"]["id"].as_str().unwrap().to_string();
+    engine::deliver_due(&env.hub).await.unwrap();
+    assert!(link_of(t2.clone()).await.is_none());
+    let pushed = bob.ok("push_to_tracker", json!({ "task_id": t2 })).await;
+    assert_eq!(pushed["linked"], true, "{pushed:#}");
+    assert_eq!(pushed["external_key"], "#2");
+    assert_eq!(
+        fake.calls("POST", "/repos/acme/shop/issues")[1].body["labels"],
+        json!(["agents", "from-concord", "bug"])
+    );
+    let again = bob.ok("push_to_tracker", json!({ "task_id": t2, "connector_id": con_id })).await;
+    assert_eq!(again["newly_created"], false);
+    assert_eq!(fake.calls("POST", "/repos/acme/shop/issues").len(), 2, "never twice");
+
+    // An issue made for a task but not linked yet (a crash between create and link) is linked on sync, not imported.
+    let t3 = bob.ok("create_task", json!({ "title": "Docs", "area": "frontend" })).await;
+    let t3 = t3["task"]["id"].as_str().unwrap().to_string();
+    let mut orphan = gh_issue(3, "Docs", &["agents"], "open", "2030-01-01T09:30:00Z");
+    orphan["body"] = json!(format!("text\n\n---\nconcord-task: {NS}/{t3}"));
+    issues.lock().unwrap().push(orphan);
+    let r = engine::sync_one(&env.hub, NS, &con_id, true).await.unwrap();
+    assert_eq!(r["report"]["imported"], 0, "{r}");
+    assert_eq!(link_of(t3).await.unwrap().0, "#3");
+
+    // Progress flows back to the exported issue.
+    alice.ok("claim_task", json!({ "task_id": t1 })).await;
+    alice.ok("set_task_status", json!({ "task_id": t1, "action": "done", "note": "shipped" })).await;
+    engine::deliver_due(&env.hub).await.unwrap();
+    assert_eq!(fake.calls("PATCH", "/repos/acme/shop/issues/1").len(), 1);
+
+    // The web UI can push too.
+    let t4 = bob.ok("create_task", json!({ "title": "Tooltip", "area": "frontend" })).await;
+    let t4 = t4["task"]["id"].as_str().unwrap().to_string();
+    let (status, v) =
+        env.rest().call("POST", &format!("/api/v1/namespaces/{NS}/tasks/{t4}/push"), &env.tokens["bob"], None).await;
+    assert_eq!(status, 200, "{v:#}");
+    assert_eq!(v["external_key"], "#4");
 }

@@ -625,6 +625,17 @@ pub async fn view_with(
     if history {
         v["offers"] = json!(offers.iter().map(offer_json).collect::<Vec<_>>());
     }
+    // Titles of the tasks it is about: "accept T-3" alone says nothing to a person.
+    let ids: Vec<&str> = n.targets.0.iter().filter_map(|t| t.strip_prefix("task:")).collect();
+    if !ids.is_empty() {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, title FROM tasks WHERE namespace_id = $1 AND id = ANY($2)")
+                .bind(ns)
+                .bind(&ids)
+                .fetch_all(&mut *conn)
+                .await?;
+        v["titles"] = json!(rows.into_iter().collect::<std::collections::BTreeMap<_, _>>());
+    }
     Ok(v)
 }
 

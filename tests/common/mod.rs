@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 //! Test harness: a real hub on a random local port, talking to real MCP clients.
 
+pub mod fake;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -26,12 +28,29 @@ pub struct Env {
     pub clock: Arc<ManualClock>,
     pub addr: SocketAddr,
     pub tokens: HashMap<String, String>,
+    pub redis_prefix: Option<String>,
     cancel: CancellationToken,
     pool: PgPool,
 }
 
-async fn spawn_instance(pool: PgPool, clock: Arc<ManualClock>, cancel: &CancellationToken) -> (Arc<Hub>, SocketAddr) {
-    let hub = Arc::new(Hub::new(pool.clone(), clock));
+/// Redis for tests that need it (`CONCORD_TEST_REDIS_URL`); each test gets its own key prefix.
+pub fn test_redis() -> Option<(String, String)> {
+    let url = std::env::var("CONCORD_TEST_REDIS_URL").ok().filter(|u| !u.is_empty())?;
+    let prefix = format!("concord-test-{}:", &concord_mcp::token::generate()[4..16]);
+    Some((url, prefix))
+}
+
+async fn spawn_instance(
+    pool: PgPool,
+    clock: Arc<ManualClock>,
+    cancel: &CancellationToken,
+    redis: Option<&(String, String)>,
+) -> (Arc<Hub>, SocketAddr) {
+    let mut hub = Hub::new(pool.clone(), clock);
+    if let Some((url, prefix)) = redis {
+        hub = hub.with_cache(concord_mcp::cache::Cache::redis(url, prefix).expect("redis url"));
+    }
+    let hub = Arc::new(hub);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let cfg = HttpConfig {
@@ -58,13 +77,23 @@ impl Drop for Env {
 impl Env {
     /// Namespace `demo` with alice (lead, area backend = server/**) and bob (area frontend = web/**).
     pub async fn new(pool: PgPool) -> Env {
+        Env::build(pool, None).await
+    }
+
+    /// Like `new`, with the caches in Redis. `None` when no test Redis is configured.
+    pub async fn with_redis(pool: PgPool) -> Option<Env> {
+        let r = test_redis()?;
+        Some(Env::build(pool, Some(r)).await)
+    }
+
+    async fn build(pool: PgPool, redis: Option<(String, String)>) -> Env {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .with_test_writer()
             .try_init();
         let clock = Arc::new(ManualClock::new(time::macros::datetime!(2030-01-01 09:00 UTC)));
         let cancel = CancellationToken::new();
-        let (hub, addr) = spawn_instance(pool.clone(), clock.clone(), &cancel).await;
+        let (hub, addr) = spawn_instance(pool.clone(), clock.clone(), &cancel, redis.as_ref()).await;
 
         admin::create_namespace(&hub, NS, "Demo project", "", &NamespaceSettings::default(), "operator").await.unwrap();
         let mut tokens = HashMap::new();
@@ -86,12 +115,26 @@ impl Env {
             .expect("new principal gets a token");
             tokens.insert(id.to_string(), t);
         }
-        Env { hub, clock, addr, tokens, cancel, pool }
+        Env { hub, clock, addr, tokens, redis_prefix: redis.map(|r| r.1), cancel, pool }
     }
 
     /// Another hub process on the same database (as behind a load balancer).
     pub async fn second_instance(&self) -> SocketAddr {
-        spawn_instance(self.pool.clone(), self.clock.clone(), &self.cancel).await.1
+        let redis = match (&self.redis_prefix, test_redis()) {
+            (Some(p), Some((url, _))) => Some((url, p.clone())),
+            _ => None,
+        };
+        spawn_instance(self.pool.clone(), self.clock.clone(), &self.cancel, redis.as_ref()).await.1
+    }
+
+    /// Adds a model to `who` and remembers its token under "who/model".
+    pub async fn add_model(&mut self, who: &str, model: &str) {
+        let (_, _, raw) = concord_mcp::agents::create(&self.hub, who, model, model, "test").await.unwrap();
+        self.tokens.insert(format!("{who}/{model}"), raw);
+    }
+
+    pub fn rest(&self) -> Rest {
+        Rest { http: reqwest::Client::new(), base: format!("http://{}", self.addr) }
     }
 
     pub async fn agent_at(&self, who: &str, addr: SocketAddr) -> Agent<()> {
@@ -171,5 +214,51 @@ impl<H: ClientHandler> Agent<H> {
         let (is_err, v) = self.try_call(tool, args).await;
         assert!(is_err, "{} -> {tool} unexpectedly succeeded: {v:#}", self.id);
         v["error"].clone()
+    }
+}
+
+/// Plain HTTP calls to the REST API.
+pub struct Rest {
+    pub http: reqwest::Client,
+    pub base: String,
+}
+
+impl Rest {
+    /// `cred`: a bearer token, or "cookie:<sid>" for a UI session (sends X-Concord-UI).
+    pub async fn call(&self, method: &str, path: &str, cred: &str, body: Option<Value>) -> (u16, Value) {
+        let mut r = self.http.request(method.parse().unwrap(), format!("{}{path}", self.base));
+        if let Some(sid) = cred.strip_prefix("cookie:") {
+            r = r.header("cookie", format!("concord_session={sid}")).header("x-concord-ui", "1");
+        } else if !cred.is_empty() {
+            r = r.header("authorization", format!("Bearer {cred}"));
+        }
+        if let Some(b) = body {
+            r = r.header("content-type", "application/json").body(b.to_string());
+        }
+        let resp = r.send().await.unwrap();
+        let status = resp.status().as_u16();
+        let text = resp.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::String(text)))
+    }
+
+    /// Signs in to the web UI with a token; returns the session id.
+    pub async fn login(&self, token: &str) -> (u16, Option<String>) {
+        let resp = self
+            .http
+            .post(format!("{}/ui/login", self.base))
+            .header("content-type", "application/json")
+            .body(serde_json::json!({ "token": token }).to_string())
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        let sid = resp
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|c| c.strip_prefix("concord_session="))
+            .and_then(|c| c.split(';').next())
+            .map(String::from);
+        (status, sid)
     }
 }

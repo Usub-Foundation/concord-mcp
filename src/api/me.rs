@@ -23,6 +23,9 @@ pub fn router() -> Router<Arc<Gate>> {
         .route("/api/v1/me/models/{id}/token", post(new_model_token))
         .route("/api/v1/me/settings", get(settings).put(put_settings))
         .route("/api/v1/me/tokens", post(human_token))
+        .route("/api/v1/me/autotake", get(autotake_get).put(autotake_put))
+        .route("/api/v1/model-catalog", get(catalog))
+        .route("/api/v1/me/connections", get(my_connections))
 }
 
 /// Model tokens manage nothing about the person: that needs the person's own credential.
@@ -38,16 +41,13 @@ async fn models(State(gate): State<Arc<Gate>>, Auth(a): Auth) -> ApiResult {
     Ok(Json(v))
 }
 
-#[derive(Deserialize)]
-struct NewModel {
-    id: String,
-    #[serde(default)]
-    label: String,
+async fn catalog() -> ApiResult {
+    Ok(Json(crate::catalog::view()))
 }
 
-async fn add_model(State(gate): State<Arc<Gate>>, Auth(a): Auth, Json(b): Json<NewModel>) -> ApiResult {
+async fn add_model(State(gate): State<Arc<Gate>>, Auth(a): Auth, Json(b): Json<agents::NewAgent>) -> ApiResult {
     personal(&a)?;
-    let (row, token_id, raw) = agents::create(&gate.hub, &a.principal, &b.id, &b.label, &a.principal).await?;
+    let (row, token_id, raw) = agents::create(&gate.hub, &a.principal, b, &a.principal).await?;
     let connections = access::connections(&gate.hub, &a.principal, &raw).await?;
     Ok(Json(json!({
         "model": row,
@@ -69,19 +69,14 @@ async fn reorder(State(gate): State<Arc<Gate>>, Auth(a): Auth, Json(b): Json<Ord
     models(State(gate), Auth(a)).await
 }
 
-#[derive(Deserialize)]
-struct Rename {
-    label: String,
-}
-
 async fn rename(
     State(gate): State<Arc<Gate>>,
     Auth(a): Auth,
     Path(id): Path<String>,
-    Json(b): Json<Rename>,
+    Json(b): Json<agents::AgentPatch>,
 ) -> ApiResult {
     personal(&a)?;
-    Ok(Json(json!({ "model": agents::rename(&gate.hub, &a.principal, &id, &b.label).await? })))
+    Ok(Json(json!({ "model": agents::update(&gate.hub, &a.principal, &id, b).await? })))
 }
 
 async fn remove(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(id): Path<String>) -> ApiResult {
@@ -150,4 +145,24 @@ async fn human_token(State(gate): State<Arc<Gate>>, Auth(a): Auth, Json(b): Json
     let (token_id, raw) =
         access::issue_token_with(&gate.hub, &a.principal, &label, &a.principal, TokenScope::Human, None).await?;
     Ok(Json(json!({ "token_id": token_id, "token": raw, "scope": "human" })))
+}
+
+async fn autotake_get(State(gate): State<Arc<Gate>>, Auth(a): Auth) -> ApiResult {
+    Ok(Json(crate::autotake::view(&gate.hub, &a.principal).await?))
+}
+
+async fn autotake_put(
+    State(gate): State<Arc<Gate>>,
+    Auth(a): Auth,
+    Json(b): Json<crate::autotake::RuleInput>,
+) -> ApiResult {
+    personal(&a)?;
+    crate::autotake::save(&gate.hub, &a.principal, b).await?;
+    Ok(Json(crate::autotake::view(&gate.hub, &a.principal).await?))
+}
+
+/// Where the person's models connect (one MCP address per namespace), without a token.
+async fn my_connections(State(gate): State<Arc<Gate>>, Auth(a): Auth) -> ApiResult {
+    personal(&a)?;
+    Ok(Json(access::connections(&gate.hub, &a.principal, "<token>").await?))
 }

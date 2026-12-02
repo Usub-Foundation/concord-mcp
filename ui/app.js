@@ -59,6 +59,22 @@ function icon(name, cls = "") {
   return s("svg", { class: `icon ${cls}`, "aria-hidden": "true" }, s("use", { href: `/ui/icons.svg#i-${name}` }));
 }
 
+// Brand marks from Simple Icons 16.39.0 (CC0). The trademarks belong to their owners.
+const BRAND_ICONS = {"claudecode":{"c":"#D97757","d":"M21 10.5h3v3h-3v3h-1.5v3H18v-3h-1.5v3H15v-3H9v3H7.5v-3H6v3H4.5v-3H3v-3H0v-3h3v-6h18Zm-15 0h1.5v-3H6Zm10.5 0H18v-3h-1.5z"},"googlegemini":{"c":"#8E75B2","d":"M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"},"cursor":{"c":null,"d":"M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23"},"githubcopilot":{"c":null,"d":"M23.922 16.997C23.061 18.492 18.063 22.02 12 22.02 5.937 22.02.939 18.492.078 16.997A.641.641 0 0 1 0 16.741v-2.869a.883.883 0 0 1 .053-.22c.372-.935 1.347-2.292 2.605-2.656.167-.429.414-1.055.644-1.517a10.098 10.098 0 0 1-.052-1.086c0-1.331.282-2.499 1.132-3.368.397-.406.89-.717 1.474-.952C7.255 2.937 9.248 1.98 11.978 1.98c2.731 0 4.767.957 6.166 2.093.584.235 1.077.546 1.474.952.85.869 1.132 2.037 1.132 3.368 0 .368-.014.733-.052 1.086.23.462.477 1.088.644 1.517 1.258.364 2.233 1.721 2.605 2.656a.841.841 0 0 1 .053.22v2.869a.641.641 0 0 1-.078.256Zm-11.75-5.992h-.344a4.359 4.359 0 0 1-.355.508c-.77.947-1.918 1.492-3.508 1.492-1.725 0-2.989-.359-3.782-1.259a2.137 2.137 0 0 1-.085-.104L4 11.746v6.585c1.435.779 4.514 2.179 8 2.179 3.486 0 6.565-1.4 8-2.179v-6.585l-.098-.104s-.033.045-.085.104c-.793.9-2.057 1.259-3.782 1.259-1.59 0-2.738-.545-3.508-1.492a4.359 4.359 0 0 1-.355-.508Zm2.328 3.25c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm-5 0c.549 0 1 .451 1 1v2c0 .549-.451 1-1 1-.549 0-1-.451-1-1v-2c0-.549.451-1 1-1Zm3.313-6.185c.136 1.057.403 1.913.878 2.497.442.544 1.134.938 2.344.938 1.573 0 2.292-.337 2.657-.751.384-.435.558-1.15.558-2.361 0-1.14-.243-1.847-.705-2.319-.477-.488-1.319-.862-2.824-1.025-1.487-.161-2.192.138-2.533.529-.269.307-.437.808-.438 1.578v.021c0 .265.021.562.063.893Zm-1.626 0c.042-.331.063-.628.063-.894v-.02c-.001-.77-.169-1.271-.438-1.578-.341-.391-1.046-.69-2.533-.529-1.505.163-2.347.537-2.824 1.025-.462.472-.705 1.179-.705 2.319 0 1.211.175 1.926.558 2.361.365.414 1.084.751 2.657.751 1.21 0 1.902-.394 2.344-.938.475-.584.742-1.44.878-2.497Z"},"windsurf":{"c":null,"d":"M23.55 5.067c-1.2038-.002-2.1806.973-2.1806 2.1765v4.8676c0 .972-.8035 1.7594-1.7597 1.7594-.568 0-1.1352-.286-1.4718-.7659l-4.9713-7.1003c-.4125-.5896-1.0837-.941-1.8103-.941-1.1334 0-2.1533.9635-2.1533 2.153v4.8957c0 .972-.7969 1.7594-1.7596 1.7594-.57 0-1.1363-.286-1.4728-.7658L.4076 5.1598C.2822 4.9798 0 5.0688 0 5.2882v4.2452c0 .2147.0656.4228.1884.599l5.4748 7.8183c.3234.462.8006.8052 1.3509.9298 1.3771.313 2.6446-.747 2.6446-2.0977v-4.893c0-.972.7875-1.7593 1.7596-1.7593h.003a1.798 1.798 0 0 1 1.4718.7658l4.9723 7.0994c.4135.5905 1.05.941 1.8093.941 1.1587 0 2.1515-.9645 2.1515-2.153v-4.8948c0-.972.7875-1.7594 1.7596-1.7594h.194a.22.22 0 0 0 .2204-.2202v-4.622a.22.22 0 0 0-.2203-.2203Z"},"qwen":{"c":"#6950EF","d":"M23.919 14.545 20.817 9.17l1.47-2.544a.56.56 0 0 0 0-.566l-1.633-2.83a.57.57 0 0 0-.49-.283h-6.207L12.487.402a.57.57 0 0 0-.49-.284H8.732a.56.56 0 0 0-.49.284L5.139 5.775h-2.94a.56.56 0 0 0-.49.284L.077 8.887a.56.56 0 0 0 0 .567L3.18 14.83l-1.47 2.545a.56.56 0 0 0 0 .566l1.634 2.83a.57.57 0 0 0 .49.283h6.205l1.47 2.545a.57.57 0 0 0 .49.284h3.266a.57.57 0 0 0 .49-.284l3.104-5.375h2.94a.57.57 0 0 0 .49-.283l1.634-2.828a.55.55 0 0 0-.004-.568M8.733.686l1.634 2.828-1.634 2.828H21.8L20.164 9.17H7.425L5.63 6.06Zm1.306 19.801-6.205-.002 1.634-2.83h3.265L2.201 6.344h3.267q3.182 5.517 6.367 11.032zm10.124-5.66L18.53 12l-6.532 11.315-1.634-2.83c2.129-3.673 4.25-7.351 6.373-11.028h3.592l3.102 5.374z"},"kimi":{"c":null,"d":"M21.765.351C22.998.351 24 1.353 24 2.586S22.998 4.82 21.765 4.82h-1.974c-.15 0-.26-.12-.26-.26V2.586A2.237 2.237 0 0 1 21.765.35M9.41 13.388l8.447-8.377c.16-.16.07-.471-.14-.471h-4.55s-.1.02-.14.06l-9.099 9.029c-.14.14-.35.02-.35-.21V4.81c0-.15-.1-.27-.221-.27H.22c-.12 0-.22.12-.22.27v18.57c0 .15.1.27.22.27h3.137c.12 0 .22-.12.22-.27v-3.79c0-.08.03-.16.08-.21l2.826-2.796c.07-.07.16-.08.241-.03l7.546 5.551a8.9 8.9 0 0 0 4.018 1.493c.12.01.23-.11.23-.27V19.76c0-.14-.08-.25-.19-.26a5.8 5.8 0 0 1-2.355-.942l-6.533-4.73c-.14-.09-.15-.32-.03-.441"},"opencode":{"c":null,"d":"M22 24H2V0h20zM17 4.8H7v14.4h10z"},"cline":{"c":null,"d":"m23.365 13.556-1.442-2.895V8.994c0-2.764-2.218-5.002-4.954-5.002h-2.464c.178-.367.276-.779.276-1.213A2.77 2.77 0 0 0 12.018 0a2.77 2.77 0 0 0-2.763 2.779c0 .434.098.846.276 1.213H7.067c-2.736 0-4.954 2.238-4.954 5.002v1.667L.64 13.549c-.149.29-.149.636 0 .927l1.472 2.855v1.667C2.113 21.762 4.33 24 7.067 24h9.902c2.736 0 4.954-2.238 4.954-5.002V17.33l1.44-2.865c.143-.286.143-.622.002-.91m-12.854 2.36a2.27 2.27 0 0 1-2.261 2.273 2.27 2.27 0 0 1-2.261-2.273v-4.042A2.27 2.27 0 0 1 8.249 9.6a2.267 2.267 0 0 1 2.262 2.274zm7.285 0a2.27 2.27 0 0 1-2.26 2.273 2.27 2.27 0 0 1-2.262-2.273v-4.042A2.267 2.267 0 0 1 15.535 9.6a2.267 2.267 0 0 1 2.261 2.274z"}};
+
+// A tool's mark: a brand from BRAND_ICONS or a "lucide:<name>" icon.
+function toolMark(iconId, size = 20) {
+  if (!iconId || iconId.startsWith("lucide:")) {
+    const el = icon((iconId || "lucide:bot").slice(7), "tool-mark");
+    el.style.width = el.style.height = `${size}px`;
+    return el;
+  }
+  const b = BRAND_ICONS[iconId];
+  if (!b) return toolMark("lucide:bot", size);
+  return s("svg", { class: "tool-mark", viewBox: "0 0 24 24", width: size, height: size, "aria-hidden": "true" },
+    s("path", { d: b.d, fill: b.c || "currentColor" }));
+}
+
 function brandMark() {
   return s("svg", { class: "brand-mark", viewBox: "0 0 32 32", "aria-hidden": "true" },
     s("circle", { cx: 16, cy: 16, r: 13, fill: "none", stroke: "currentColor", "stroke-width": 2 }),
@@ -134,14 +150,14 @@ function copyButton(text, label = "Copy") {
 function openDialog({ title, body, actions, wide = false }) {
   const dlg = h("dialog", { class: wide ? "wide" : "" });
   const close = () => { if (dlg.open) dlg.close(); };
-  dlg.append(
+  dlg.append(...[
     h("div", { class: "dlg-head" },
       h("h2", {}, title),
       h("div", { class: "head-actions" },
         h("button", { class: "btn btn-quiet icon-btn", type: "button", "aria-label": "Close", on: { click: close } }, icon("x")))),
     h("div", { class: "dlg-body" }, body),
     actions ? h("div", { class: "dlg-foot" }, actions(close)) : null,
-  );
+  ].filter(Boolean));
   dlg.addEventListener("close", () => dlg.remove());
   document.body.append(dlg);
   dlg.showModal();
@@ -1288,15 +1304,61 @@ async function inboxPage() {
     parts.push(h("section", { class: "section" }, sectionHead(`Waiting for your review · ${r.reviews.length}`),
       h("div", { class: "inbox-list" }, r.reviews.map((t) => inboxReview(t)))));
   }
+  const offers = r.offers || [];
+  if (offers.length) {
+    const given = offers.filter((o) => o.offer === "given_to_you");
+    const open = offers.filter((o) => o.offer !== "given_to_you");
+    if (given.length) {
+      parts.push(h("section", { class: "section" }, sectionHead(`Given to you · ${given.length}`),
+        h("div", { class: "inbox-list" }, given.map((t) => offerCard(t, r.your_models || [])))));
+    }
+    if (open.length) {
+      parts.push(h("section", { class: "section" }, sectionHead(`Open in your areas · ${open.length}`),
+        h("p", { class: "dim" }, "Take one, give it to a model, or decline it: declined tasks stay open for others and stop showing here"),
+        h("div", { class: "inbox-list" }, open.map((t) => offerCard(t, r.your_models || [])))));
+    }
+  }
   if (r.secret_requests.length) {
     parts.push(h("section", { class: "section" }, sectionHead(`Secret changes your models ask for · ${r.secret_requests.length}`),
       h("div", { class: "inbox-list" }, r.secret_requests.map((x) => secretRequestCard(x)))));
   }
-  if (!r.total) {
-    parts.push(h("div", { class: "empty" }, "Proposals that need your answer, tasks to review and secret changes your models ask for show up here. ",
+  if (!r.total && !offers.length) {
+    parts.push(h("div", { class: "empty" }, "Tasks given to you, open work in your areas, proposals that need your answer, tasks to review and secret changes your models ask for show up here. ",
       h("a", { href: "#/me/notifications" }, "Get them in a messenger")));
   }
   return { node: h("div", {}, head, h("div", { class: "content" }, parts)) };
+}
+
+// "Take" for yourself (your coordinating model) or a chosen model; "Decline" back to the pool.
+function takeControls(ns, t, models, { held = false, decline = true, onDone = render } = {}) {
+  const list = models.filter((m) => m.id);
+  if (held && !list.length && !decline) return null;
+  const who = list.length ? select([["", list.length > 1 ? "Auto: coordinating model" : "You"], ...list.map((m) => [m.id, `${m.label || m.id}${m.online ? "" : " (offline)"}`])], "", { "aria-label": "Give to" }) : null;
+  const note = decline ? input({ placeholder: "Note (optional, when you decline)", "aria-label": "Note" }) : null;
+  const take = held && !list.length ? null : act(held ? "Give" : "Take", async () => {
+    const agent = who ? who.value : "";
+    await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/take`, agent ? { agent } : {});
+    toast(agent ? `${t.id} went to ${agent}` : `${t.id} is yours`);
+    onDone();
+  }, { cls: "btn-primary", iconName: held ? "send" : "user-check" });
+  const no = decline ? act("Decline", async () => {
+    await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/decline`, { note: note.value.trim() });
+    toast(`${t.id} is back in the pool`);
+    onDone();
+  }, { iconName: "circle-slash" }) : null;
+  return h("div", { class: "row answer" }, note, who, take, no);
+}
+
+function offerCard(t, models) {
+  const ns = t.namespace;
+  const given = t.offer === "given_to_you";
+  return h("article", { class: "card inbox-item" },
+    h("div", { class: "card-head" }, h("span", { class: `dot ${t.status}` }),
+      h("h4", {}, h("a", { href: `#/ns/${enc(ns)}/task/${enc(t.id)}` }, h("span", { class: "mono muted" }, t.id), " ", t.title)),
+      h("span", { class: "head-actions muted" }, `${t.namespace_name || ns} · ${t.kind} · ${t.priority}${t.area ? ` · ${t.area}` : ""}`)),
+    t.description ? h("p", { class: "dim clamp" }, t.description) : null,
+    t.tracker ? h("div", { class: "row" }, icon("external-link"), h("a", { href: t.tracker.url, target: "_blank", rel: "noopener noreferrer" }, t.tracker.key)) : null,
+    takeControls(ns, t, models, { held: given && models.length > 0 }));
 }
 
 function inboxNegotiation(n) {
@@ -1370,7 +1432,12 @@ async function taskDetail(ns, plan, id) {
   const t = r.task;
   const canWrite = plan.your_role !== "viewer";
   const note = input({ placeholder: "Note for the log: progress, the reason for a block, what to change", "aria-label": "Note" });
-  const moves = (r.your_actions || []).map((a) => {
+  const offerActs = ["take", "give", "decline"];
+  const acts = r.your_actions || [];
+  const offer = acts.some((a) => offerActs.includes(a))
+    ? takeControls(ns, t, r.your_models || [], { held: acts.includes("give"), decline: acts.includes("decline") })
+    : null;
+  const moves = acts.filter((a) => !offerActs.includes(a)).map((a) => {
     const [label, ic] = STATUS_ACTIONS[a] || [a, "check"];
     return act(label, async () => {
       await api("POST", `/api/v1/namespaces/${enc(ns)}/tasks/${enc(t.id)}/status`, { action: a, note: note.value.trim(), expected_version: t.version });
@@ -1403,12 +1470,14 @@ async function taskDetail(ns, plan, id) {
         t.acceptance ? h("div", { class: "section" }, h("h3", { class: "section-title" }, "Done when"), h("div", { class: "prose" }, t.acceptance)) : null,
         t.blocked_reason ? h("div", { class: "quote" }, h("span", { class: "from" }, "blocked"), t.blocked_reason) : null),
       h("dl", { class: "kv" },
-        kv("Area", t.area || "shared"), kv("Assignee", t.assignee ? (t.agent ? `${t.assignee} · ${t.agent}` : t.assignee) : "nobody yet"),
+        kv("Area", t.area || "shared"),
+        r.tracker ? kv("Tracker", h("a", { href: r.tracker.url, target: "_blank", rel: "noopener noreferrer" }, r.tracker.key)) : [], kv("Assignee", t.assignee ? (t.agent ? `${t.assignee} · ${t.agent}` : t.assignee) : "nobody yet"),
         kv("Priority", t.priority, "mono"), kv("Kind", t.kind), kv("Milestone", t.milestone, "mono"),
         kv("Lease", t.lease_until ? until(t.lease_until) : null), kv("Created by", t.created_by),
         kv("Updated", ago(t.updated_at)),
         deps.length ? [h("dt", {}, "Depends on"), h("dd", {}, deps.map((d, i) => [i ? ", " : "", depLink(d)]))] : [],
         blocking.length ? [h("dt", {}, "Not done yet"), h("dd", { class: "err" }, blocking.map((d, i) => [i ? ", " : "", depLink(d)]))] : [])),
+    offer ? h("section", { class: "section" }, sectionHead(acts.includes("take") ? "Take it" : "Hand it on"), offer) : null,
     moves.length ? h("section", { class: "section" }, sectionHead("Your move"), h("div", { class: "row answer" }, note, moves)) : null,
     push ? h("section", { class: "section" }, sectionHead("Task tracker"), push) : null,
     r.negotiations.length ? h("section", { class: "section" }, sectionHead("Proposals about this task"),
@@ -1424,46 +1493,106 @@ async function taskDetail(ns, plan, id) {
 
 // ---------- my models ----------
 
+let catalogCache = null;
+async function modelCatalog() {
+  if (!catalogCache) catalogCache = (await api("GET", "/api/v1/model-catalog")).tools;
+  return catalogCache;
+}
+
+function hubUrl() {
+  return (state.me.public_url || location.origin).replace(/\/$/, "");
+}
+
+// A tool's MCP snippet for one namespace.
+function connectSnippet(tool, conn, token) {
+  return tool.connect
+    .replaceAll("{name}", `concord-${conn.namespace}`)
+    .replaceAll("{url}", conn.url || `${hubUrl()}/mcp/${conn.namespace}`)
+    .replaceAll("{token}", token);
+}
+
+function snippetBlock(title, text, copyLabel = "Copy") {
+  return h("div", { class: "cmd" },
+    h("div", { class: "row" }, h("span", { class: "dim" }, title), copyButton(text, copyLabel)),
+    h("pre", {}, text));
+}
+
+// How to connect a model's tool, for each namespace the person works in.
+function connectPanel(tool, connections, token) {
+  const list = connections || [];
+  const shown = list.slice(0, 3);
+  return h("div", { class: "stack" },
+    h("p", { class: "dim" }, `${tool.connect_where}. One entry per namespace; the token is the same`),
+    shown.map((c) => snippetBlock(`${tool.name} · ${c.namespace}`, connectSnippet(tool, c, token))),
+    list.length > shown.length ? h("p", { class: "note" }, `${list.length - shown.length} more namespaces: the same with /mcp/<namespace>`) : null,
+    list.length ? null : h("p", { class: "note" }, "You are not in any namespace yet: ask an admin to add you, then connect"));
+}
+
+// How to let concord start the tool for tasks handed to this model.
+function runnerPanel(tool, model, token) {
+  const tokenText = token || "<this model's token>";
+  const get = `curl -fsSL ${hubUrl()}/agent.sh -o concord-agent && chmod +x concord-agent`;
+  const run = `CONCORD_TOKEN=${tokenText} ./concord-agent run --dir ~/src/your-repo`;
+  const cmd = tool.run ? tool.run.replace("{model}", model && /^[A-Za-z0-9._/:-]+$/.test(model) ? tool.model_flag.replace("{}", model) : "") : null;
+  return h("div", { class: "stack" },
+    h("p", { class: "dim" }, "concord-agent waits for tasks given to this model and starts the tool for each one, in the folder you choose. It needs sh and curl"),
+    snippetBlock("1. Get it", get),
+    snippetBlock("2. Run it in your repository", run),
+    cmd ? h("p", { class: "note" }, "It starts: ", h("code", {}, cmd), tool.run_note ? `. ${tool.run_note}` : "")
+      : h("p", { class: "note" }, `${tool.name} has no headless mode, so the script cannot start it by itself. Use --cmd with a command that can, or work on the tasks in ${tool.name} yourself`),
+    h("p", { class: "note" }, "Task text comes from other people and their agents: run it in a checkout you are fine with it changing"));
+}
+
+function toolLine(x) {
+  const parts = [x.tool_name || "", x.model || ""].filter(Boolean);
+  return parts.join(" · ");
+}
+
 async function modelsPage() {
-  const [m, s] = await Promise.all([api("GET", "/api/v1/me/models"), api("GET", "/api/v1/me/settings")]);
+  const [m, s, cat, auto] = await Promise.all([
+    api("GET", "/api/v1/me/models"), api("GET", "/api/v1/me/settings"), modelCatalog(),
+    api("GET", "/api/v1/me/autotake").catch(() => null),
+  ]);
   const me = state.me;
   const models = m.models.filter((x) => x.active).sort((a, b) => a.priority - b.priority);
   const manage = m.can_manage;
+  const toolOf = (x) => cat.find((t) => t.id === (x.tool || "other")) || cat.find((t) => t.id === "other");
   const head = h("header", { class: "page-head" },
     h("div", {}, h("h1", { class: "page-title" }, "My models"),
-      h("div", { class: "page-sub" }, "One token per subscription. The first model online coordinates: it takes work from the plan and hands parts to the others")),
+      h("div", { class: "page-sub" }, "One token per tool or subscription. The first model online coordinates: it takes work from the plan and hands parts to the others")),
     h("div", { class: "head-actions" },
-      manage && models.length < m.max_models ? h("button", { class: "btn btn-primary", type: "button", on: { click: addModelDialog } }, icon("plus"), "Add a model") : null));
+      manage && models.length < m.max_models ? h("button", { class: "btn btn-primary", type: "button", on: { click: () => addModelDialog(cat) } }, icon("plus"), "Add a model") : null));
   const order = async (ids) => { await api("PUT", "/api/v1/me/models/order", { order: ids }); render(); };
   const ids = models.map((x) => x.id);
   const swap = (i, j) => { const c = ids.slice(); [c[i], c[j]] = [c[j], c[i]]; return c; };
-  const rows = models.map((x, i) => h("tr", {},
-    h("td", { class: "num" }, i + 1),
-    h("td", {}, h("div", { class: "cell-main" }, h("span", {}, x.label || x.id), h("span", { class: "mono muted" }, x.id))),
-    h("td", {}, h("div", { class: "row" },
-      h("span", { class: "tag" }, h("span", { class: `dot ${x.online ? "done" : ""}` }), x.online ? "online" : "offline"),
-      x.coordinator ? h("span", { class: "tag" }, icon("git-merge"), "coordinator") : null)),
-    h("td", { class: "num" }, x.active_tasks),
-    h("td", { class: "dim" }, ago(x.last_seen_at)),
-    h("td", { class: "num" }, manage ? h("div", { class: "row end" },
-      act("", () => order(swap(i, i - 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-up", title: "Higher priority" }),
-      act("", () => order(swap(i, i + 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-down", title: "Lower priority" }),
-      act("Rename", async () => {
-        const label = prompt("Name of this model", x.label || x.id);
-        if (label === null) return;
-        await api("PATCH", `/api/v1/me/models/${enc(x.id)}`, { label: label.trim() });
-        render();
-      }, { cls: "btn-quiet" }),
-      act("New token", async () => {
-        if (!confirm(`Replace the token of ${x.id}? The old one stops working right away`)) return;
-        const r = await api("POST", `/api/v1/me/models/${enc(x.id)}/token`);
-        openDialog({ title: `New token for ${x.label || x.id}`, body: passCard(x.label || x.id, r.token, { connections: r.connections }) });
-      }, { cls: "btn-quiet" }),
-      act("Remove", async () => {
-        if (!confirm(`Remove ${x.id}? Its token stops working and its tasks go to your coordinating model`)) return;
-        await api("DELETE", `/api/v1/me/models/${enc(x.id)}`);
-        render();
-      }, { cls: "btn-quiet btn-danger" })) : null)));
+  const rows = models.map((x, i) => {
+    const tool = toolOf(x);
+    return h("tr", {},
+      h("td", { class: "num" }, i + 1),
+      h("td", {}, h("div", { class: "model-cell" }, toolMark(tool.icon, 22),
+        h("div", { class: "cell-main" }, h("span", {}, x.label || x.id, " ", h("span", { class: "mono muted" }, x.id)),
+          toolLine(x) ? h("span", { class: "muted" }, toolLine(x)) : null))),
+      h("td", {}, h("div", { class: "row" },
+        h("span", { class: "tag" }, h("span", { class: `dot ${x.online ? "done" : ""}` }), x.online ? "online" : "offline"),
+        x.coordinator ? h("span", { class: "tag" }, icon("git-merge"), "coordinator") : null,
+        x.running ? h("span", { class: "tag" }, icon("zap"), `running ${x.running}`) : null)),
+      h("td", { class: "num" }, x.active_tasks),
+      h("td", { class: "dim nowrap" }, ago(x.last_seen_at)),
+      h("td", { class: "num" }, manage ? h("div", { class: "row end" },
+        act("", () => order(swap(i, i - 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-up", title: "Higher priority" }),
+        act("", () => order(swap(i, i + 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-down", title: "Lower priority" }),
+        act("Connect", async () => {
+          const conns = await api("GET", "/api/v1/me/connections").catch(() => ({ connections: [] }));
+          openDialog({
+            title: `Connect ${x.label || x.id}`, wide: true,
+            body: [h("p", { class: "note" }, "Put this model's token where it says <token>. Lost it? New token replaces it"),
+              connectPanel(tool, conns.connections, "<token>")],
+          });
+        }, { cls: "btn-quiet", iconName: "link" }),
+        act("Run tasks", async () => openDialog({ title: `Run ${x.label || x.id} on your machine`, wide: true, body: runnerPanel(tool, x.model, null) }),
+          { cls: "btn-quiet", iconName: "terminal" }),
+        act("Edit", async () => editModelDialog(x, cat), { cls: "btn-quiet", iconName: "pencil" })) : null));
+  });
   // The first row cannot move up, the last cannot move down.
   for (const [i, tr] of rows.entries()) {
     const [up, down] = tr.querySelectorAll(".icon-btn");
@@ -1475,7 +1604,7 @@ async function modelsPage() {
       h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Priority"), h("th", {}, "Model"), h("th", {}, "State"),
         h("th", { class: "num" }, "Active tasks"), h("th", {}, "Last seen"), h("th", {}, ""))),
       h("tbody", {}, rows))
-    : h("div", { class: "empty" }, "No models yet: agents connect with your own token and work as one member. Add a model per subscription to let several of them share the work");
+    : h("div", { class: "empty" }, "No models yet. Add Claude Code, Codex, Gemini CLI or another tool: each gets its own token and works as you");
   const timeout = input({ value: dur(s.settings.coordinator_timeout_secs), class: "input mono narrow", "aria-label": "Coordinator timeout" });
   const saveTimeout = act("Save", async () => {
     const v = secs(timeout.value);
@@ -1489,6 +1618,7 @@ async function modelsPage() {
     node: h("div", {}, head, h("div", { class: "content" },
       h("section", { class: "section" }, table,
         models.length > 1 ? h("p", { class: "note" }, `Coordinator now: ${m.coordinator || "none online"}. When it is silent for ${dur(m.coordinator_timeout_secs)}, the next model by priority takes over with its tasks`) : null),
+      manage && auto ? autoTakeSection(auto, models) : null,
       manage ? h("section", { class: "section" }, sectionHead("Hand-over"),
         h("div", { class: "row align-end" }, field("Coordinator silent for", timeout), saveTimeout),
         h("p", { class: "note" }, "Then the next model by priority becomes the coordinator and takes over its tasks")) : null,
@@ -1501,26 +1631,179 @@ async function modelsPage() {
   };
 }
 
-function addModelDialog() {
-  const id = input({ placeholder: "claude-max", autocomplete: "off", class: "input mono" });
-  const label = input({ placeholder: "Claude (work subscription)" });
-  const note = h("p", { class: "note" }, "Each model gets its own MCP token and works as you. Order them on this page: the first one online coordinates");
+// Token, connect snippets and the runner, right after a token is issued.
+function tokenResult(tool, model, r) {
+  return h("div", { class: "stack" },
+    h("div", { class: "field" }, h("span", {}, "Token"), h("div", { class: "secret" }, h("code", {}, r.token), copyButton(r.token))),
+    h("p", { class: "note" }, "Shown once. It works only for MCP and the runner, as this model"),
+    h("h3", { class: "section-title" }, "Connect"),
+    connectPanel(tool, r.connections && r.connections.connections ? r.connections.connections : r.connections, r.token),
+    h("h3", { class: "section-title" }, "Run tasks on your machine"),
+    runnerPanel(tool, model.model, r.token));
+}
+
+// Not a <label>: clicking its title would press the first tool.
+function pickerField(picker) {
+  return h("div", { class: "field" }, h("span", {}, "Tool"), picker);
+}
+
+// Tool picker: a grid of tools with their marks.
+function toolPicker(cat, current, onPick) {
+  const grid = h("div", { class: "tool-grid", role: "radiogroup", "aria-label": "Tool" });
+  const draw = (sel) => fill(grid, cat.map((t) => {
+    const b = h("button", { type: "button", class: "tool-choice", role: "radio", "aria-checked": t.id === sel ? "true" : "false" },
+      toolMark(t.icon, 24), h("span", { class: "tool-name" }, t.name), h("span", { class: "muted" }, t.vendor || "Your own"));
+    b.addEventListener("click", () => { draw(t.id); onPick(t); });
+    return b;
+  }));
+  draw(current);
+  return grid;
+}
+
+// Model field: the tool's known models in a list (with "Another model…"), or free text.
+function modelField(tool, value) {
+  const box = h("div", { class: "stack-tight" });
+  const text = input({ class: "input mono", placeholder: tool.model_hint || "model name", value: value || "", "aria-label": "Model" });
+  if (!tool.models.length) {
+    fill(box, text);
+    return { node: box, value: () => text.value.trim() };
+  }
+  const known = tool.models.some((m) => m.id === value);
+  const pick = select([["", `Default (${tool.model_hint || "the tool's own"})`], ...tool.models.map((m) => [m.id, m.label]), ["__other", "Another model…"]],
+    value ? (known ? value : "__other") : "", { "aria-label": "Model" });
+  const sync = () => { text.classList.toggle("hidden", pick.value !== "__other"); };
+  pick.addEventListener("change", () => { sync(); if (pick.value === "__other") text.focus(); });
+  if (known) text.value = "";
+  sync();
+  fill(box, pick, text);
+  return { node: box, value: () => (pick.value === "__other" ? text.value.trim() : pick.value) };
+}
+
+function addModelDialog(cat) {
+  let tool = cat[0];
+  const label = input({ placeholder: "optional: e.g. Claude (work)" });
+  const modelBox = h("div", {});
+  let model = modelField(tool, "");
+  const id = input({ class: "input mono", placeholder: "made from the model", autocomplete: "off" });
+  const note = h("p", { class: "note" }, "Each model gets its own token and works as you. Order them on the page: the first one online coordinates");
+  const drawModel = () => { model = modelField(tool, ""); fill(modelBox, field("Model", model.node)); };
+  const picker = toolPicker(cat, tool.id, (t) => { tool = t; drawModel(); });
+  drawModel();
+  const more = h("details", { class: "more" }, h("summary", {}, "Id"), field("Id", id, "Lowercase letters, digits and dashes. Leave empty to make one from the model"));
   const dlg = openDialog({
     title: "Add a model",
-    body: [h("div", { class: "form-grid" }, field("Id", id, "Lowercase letters, digits and dashes"), field("Name", label)), note],
+    wide: true,
+    body: [pickerField(picker), h("div", { class: "form-grid" }, modelBox, field("Name", label)), more, note],
     actions: (close) => {
       const ok = h("button", { class: "btn btn-primary", type: "button" }, "Add and issue a token");
       ok.addEventListener("click", () => busy(ok, async () => {
         try {
-          const r = await api("POST", "/api/v1/me/models", { id: id.value.trim(), label: label.value.trim() });
-          dlg.body.replaceChildren(passCard(r.model.label || r.model.id, r.token, { connections: r.connections }));
+          const body = { tool: tool.id, model: model.value(), label: label.value.trim() };
+          if (id.value.trim()) body.id = id.value.trim();
+          const r = await api("POST", "/api/v1/me/models", body);
+          dlg.dlg.querySelector("h2").textContent = `${r.model.label || r.model.id} is ready`;
+          dlg.body.replaceChildren(tokenResult(tool, r.model, r));
           dlg.dlg.querySelector(".dlg-foot").replaceChildren(h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done"));
         } catch (e) { note.className = "note bad"; note.textContent = e.message; }
       }));
       return [h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"), ok];
     },
   });
-  id.focus();
+}
+
+function editModelDialog(x, cat) {
+  let tool = cat.find((t) => t.id === (x.tool || "other")) || cat[cat.length - 1];
+  const label = input({ value: x.label || "" });
+  const modelBox = h("div", {});
+  let model = modelField(tool, x.model);
+  const drawModel = (v) => { model = modelField(tool, v); fill(modelBox, field("Model", model.node)); };
+  const picker = toolPicker(cat, tool.id, (t) => { tool = t; drawModel(""); });
+  drawModel(x.model);
+  const note = h("p", { class: "note" }, "Changing the tool or the model keeps the token");
+  const dlg = openDialog({
+    title: `Edit ${x.label || x.id}`,
+    wide: true,
+    body: [pickerField(picker), h("div", { class: "form-grid" }, modelBox, field("Name", label)), note],
+    actions: (close) => [
+      act("Remove", async () => {
+        if (!confirm(`Remove ${x.id}? Its token stops working and its tasks go to your coordinating model`)) return;
+        await api("DELETE", `/api/v1/me/models/${enc(x.id)}`);
+        close();
+        render();
+      }, { cls: "btn-quiet btn-danger", iconName: "trash-2" }),
+      act("New token", async () => {
+        if (!confirm(`Replace the token of ${x.id}? The old one stops working right away`)) return;
+        const r = await api("POST", `/api/v1/me/models/${enc(x.id)}/token`);
+        dlg.dlg.querySelector("h2").textContent = `New token for ${x.label || x.id}`;
+        dlg.body.replaceChildren(tokenResult(tool, x, r));
+        dlg.dlg.querySelector(".dlg-foot").replaceChildren(h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done"));
+      }, { cls: "btn-quiet", iconName: "key-round" }),
+      h("span", { class: "grow" }),
+      h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"),
+      act("Save", async () => {
+        await api("PATCH", `/api/v1/me/models/${enc(x.id)}`, { label: label.value.trim(), tool: tool.id, model: model.value() });
+        close();
+        render();
+      }, { cls: "btn-primary" }),
+    ],
+  });
+}
+
+// ---------- auto-take ----------
+
+const PRIORITIES = [["p0", "p0 only"], ["p1", "p1 and higher"], ["p2", "p2 and higher"], ["p3", "Any priority"]];
+
+function autoTakeForm(rule, auto, models, ns) {
+  const on = h("input", { type: "checkbox", checked: rule.enabled });
+  const sources = auto.sources.map((x) => [x.id, h("input", { type: "checkbox", checked: rule.sources.includes(x.id) }), x.label]);
+  const kinds = auto.kinds.map((k) => [k, h("input", { type: "checkbox", checked: rule.kinds.includes(k) })]);
+  const prio = select(PRIORITIES, rule.min_priority, { "aria-label": "Priority" });
+  const target = select([["", "Auto: the coordinating model"], ...models.map((x) => [x.id, x.label || x.id])], rule.target, { "aria-label": "Model" });
+  const max = input({ type: "number", min: 1, max: 20, value: rule.max_active, class: "input narrow", "aria-label": "At most" });
+  const save = act("Save", async () => {
+    await api("PUT", "/api/v1/me/autotake", {
+      namespace: ns, enabled: on.checked,
+      sources: sources.filter(([, b]) => b.checked).map(([id]) => id),
+      kinds: kinds.filter(([, b]) => b.checked).map(([k]) => k),
+      min_priority: prio.value, target: target.value, max_active: Number(max.value) || 2,
+    });
+    toast("Saved");
+    render();
+  }, { cls: "btn-primary" });
+  return h("div", { class: "autotake" },
+    h("div", { class: "check-list" }, h("label", { class: "check" }, on, h("span", {}, h("span", {}, "Take work on my behalf"),
+      h("small", { class: "muted" }, "Only while one of your models is online. Declined tasks and tasks your models dropped today are skipped")))),
+    h("div", { class: "field" }, h("span", {}, "Which tasks"),
+      h("div", { class: "check-list" }, sources.map(([, box, text]) => h("label", { class: "check" }, box, h("span", {}, text))))),
+    h("div", { class: "field" }, h("span", {}, "Kinds (none ticked: every kind)"),
+      h("div", { class: "row" }, kinds.map(([k, box]) => h("label", { class: "check inline" }, box, h("span", {}, k))))),
+    h("div", { class: "form-grid three" }, field("Priority", prio), field("Give to", target), field("At most at once", max)),
+    h("div", { class: "row" }, save));
+}
+
+function autoTakeSection(auto, models) {
+  const overrides = auto.namespaces.map((o) => {
+    const name = (auto.your_namespaces.find((n) => n.id === o.namespace) || { name: o.namespace }).name;
+    return h("div", { class: "card" },
+      h("div", { class: "card-head" }, h("h4", {}, name), h("span", { class: "mono muted" }, o.namespace),
+        h("span", { class: "head-actions" }, act("Use the default", async () => {
+          await api("PUT", "/api/v1/me/autotake", { namespace: o.namespace, reset: true });
+          render();
+        }, { cls: "btn-quiet" }))),
+      autoTakeForm(o, auto, models, o.namespace));
+  });
+  const free = auto.your_namespaces.filter((n) => !auto.namespaces.some((o) => o.namespace === n.id));
+  const addNs = free.length ? select(free.map((n) => [n.id, n.name]), free[0].id, { "aria-label": "Namespace" }) : null;
+  const addBox = h("div", {});
+  return h("section", { class: "section" },
+    sectionHead("Auto-take",
+      addNs ? [addNs, act("Rule for a namespace", async () => {
+        fill(addBox, h("div", { class: "card" }, h("div", { class: "card-head" }, h("h4", {}, addNs.selectedOptions[0].textContent)),
+          autoTakeForm({ ...auto.default, enabled: true }, auto, models, addNs.value)));
+      }, { iconName: "plus" })] : null),
+    h("p", { class: "dim" }, "Off by default. When on, concord takes matching tasks for you and gives them to a model; with concord-agent running, the model starts on them by itself"),
+    h("div", { class: "card" }, autoTakeForm(auto.default, auto, models, "*")),
+    h("div", { class: "cards one" }, overrides), addBox);
 }
 
 // ---------- notifications in messengers ----------
@@ -1531,7 +1814,10 @@ async function notificationsPage() {
   const d = await api("GET", "/api/v1/me/messengers");
   const head = h("header", { class: "page-head" },
     h("div", {}, h("h1", { class: "page-title" }, "Notifications"),
-      h("div", { class: "page-sub" }, "What waits for you, your tasks and messages to you, in Telegram, Slack, Discord or Matrix")));
+      h("div", { class: "page-sub" }, "Tasks given to you or new in your areas, with Take / Decline, plus proposals, reviews and messages, in Telegram, Slack, Discord or Matrix")));
+  const me = state.me;
+  const whoNote = h("p", { class: "note" }, "These settings belong to ", h("strong", {}, me.display_name), " (", h("span", { class: "mono" }, me.principal), ")",
+    me.is_admin && me.scope !== "human" ? ". To set up another person's notifications, sign in with that person's token" : "");
   const links = d.links.length
     ? h("table", { class: "table" },
       h("thead", {}, h("tr", {}, h("th", {}, "Messenger"), h("th", {}, "Account"), h("th", {}, "Secret approvals"), h("th", {}, "Linked"), h("th", {}, ""))),
@@ -1550,7 +1836,23 @@ async function notificationsPage() {
     : h("div", { class: "empty" }, "No messenger linked yet");
   let connect;
   if (!d.bots.length) {
-    connect = h("p", { class: "note" }, "No bot is set up yet. A hub admin adds one in Hub settings, a namespace admin in the namespace's Messengers tab");
+    const adminOf = (state.me.namespaces || []).filter((n) => n.role === "admin");
+    let how;
+    if (state.me.is_admin) {
+      how = h("div", { class: "row" }, act("Add a bot", async () => {
+        const bots = await api("GET", "/api/v1/messenger-bots");
+        botDialog("/api/v1/messenger-bots", bots.kinds);
+      }, { cls: "btn-primary", iconName: "plus" }), h("span", { class: "dim" }, "Telegram is the quickest: a token from @BotFather, nothing else to open"));
+    } else if (adminOf.length) {
+      how = h("div", { class: "row" }, adminOf.slice(0, 3).map((n) =>
+        h("a", { class: "btn btn-quiet", href: `#/ns/${enc(n.id)}/messengers` }, icon("plus"), `Add a bot to ${n.name}`)));
+    } else {
+      how = h("p", { class: "note" }, "Ask a hub admin to add a bot (Hub settings → Messenger bots); then link your account here");
+    }
+    connect = h("div", { class: "card empty-card" },
+      h("div", { class: "card-head" }, icon("bell", "icon-18"), h("h4", {}, "No messenger bot yet")),
+      h("p", { class: "dim" }, "Notifications come from a bot in Telegram, Slack, Discord or Matrix. Once there is one, link your account to it here"),
+      how);
   } else {
     const bot = select(d.bots.map((b) => [b.id, `${KIND_LABELS[b.kind] || b.kind} · ${b.name}${b.namespace ? ` (${b.namespace})` : ""}`]), d.bots[0].id, { "aria-label": "Bot" });
     connect = h("div", { class: "row" }, bot, act("Link an account", () => linkDialog(d.bots.find((b) => b.id === bot.value), d.human_token), { cls: "btn-primary", iconName: "link" }));
@@ -1570,6 +1872,7 @@ async function notificationsPage() {
   const addBox = h("div", {});
   return {
     node: h("div", {}, head, h("div", { class: "content" },
+      whoNote,
       h("section", { class: "section" }, sectionHead("Linked accounts"), links, h("div", { class: "section" }, connect)),
       h("section", { class: "section" }, sectionHead("What to send"),
         h("div", { class: "card" }, prefsForm(d.default, d.events, "*"))),
@@ -1602,7 +1905,7 @@ function prefsForm(p, events, ns) {
     })),
     h("div", { class: "check-list" },
       h("label", { class: "check" }, replies, h("span", {}, h("span", {}, "Answer from the messenger"),
-        h("small", { class: "muted" }, "Buttons and replies: accept or reject proposals, approve reviews, reject secret changes, answer messages. Off: notifications only"))),
+        h("small", { class: "muted" }, "Buttons and replies: take, decline or give tasks to a model, accept or reject proposals, approve reviews, reject secret changes, answer messages. Off: notifications only"))),
       h("label", { class: "check" }, muted, h("span", {}, h("span", {}, "Pause"), h("small", { class: "muted" }, "Send nothing until I turn it back on")))),
     h("div", { class: "row" }, save));
 }

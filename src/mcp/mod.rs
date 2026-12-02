@@ -71,6 +71,9 @@ pub struct SyncParams {
     /// Max events to return (default 100).
     #[serde(default)]
     pub limit: Option<i64>,
+    /// Include each event's `data` (default false: summaries only, which is usually enough).
+    #[serde(default)]
+    pub verbose: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -384,7 +387,7 @@ impl ConcordServer {
         Parameters(p): Parameters<SyncParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let c = caller_of(&parts)?;
-        reply(ops::sync::sync(&self.hub, &c, p.since, p.limit).await)
+        reply(ops::sync::sync(&self.hub, &c, p.since, p.limit, p.verbose).await)
     }
 
     #[tool(
@@ -504,29 +507,30 @@ impl ConcordServer {
                 .await,
             );
         }
-        reply(
-            self.hub
-                .write_by(&c, move |op| {
-                    Box::pin(async move {
-                        let ns = op.ns.id.clone();
-                        let seat = crate::agents::seat(&mut op.tx, &me, agent.as_deref(), op.now).await?;
-                        let active = ops::tasks::active_of(&mut op.tx, &ns, &me).await?;
-                        if let crate::agents::Seat::Worker { me: a, coordinator } = &seat {
-                            return Ok(worker_view(&active, a, coordinator));
+        let c2 = c.clone();
+        let r = self
+            .hub
+            .write_by(&c, move |op| {
+                Box::pin(async move {
+                    let ns = op.ns.id.clone();
+                    let seat = crate::agents::seat(&mut op.tx, &me, agent.as_deref(), op.now).await?;
+                    let active = ops::tasks::active_of(&mut op.tx, &ns, &me).await?;
+                    if let crate::agents::Seat::Worker { me: a, coordinator } = &seat {
+                        return Ok(worker_view(&active, a, coordinator));
+                    }
+                    let cands = ops::tasks::candidates(&mut op.tx, &ns, &me).await?;
+                    for (t, _) in &cands {
+                        match ops::tasks::claim_as(op, &me, seat.task_agent().as_deref(), &t.id).await {
+                            Ok(v) => return Ok(next_view(&active, &cands, Some(v))),
+                            Err(HubError::Conflict { .. }) => continue,
+                            Err(e) => return Err(e),
                         }
-                        let cands = ops::tasks::candidates(&mut op.tx, &ns, &me).await?;
-                        for (t, _) in &cands {
-                            match ops::tasks::claim_as(op, &me, seat.task_agent().as_deref(), &t.id).await {
-                                Ok(v) => return Ok(next_view(&active, &cands, Some(v))),
-                                Err(HubError::Conflict { .. }) => continue,
-                                Err(e) => return Err(e),
-                            }
-                        }
-                        Ok(next_view(&active, &[], None))
-                    })
+                    }
+                    Ok(next_view(&active, &[], None))
                 })
-                .await,
-        )
+            })
+            .await;
+        reply(self.with_cache_hints(&c2, r).await)
     }
 
     #[tool(
@@ -596,8 +600,8 @@ impl ConcordServer {
         }
         let me = c.member.clone();
         let agent = c.agent.clone();
-        reply(
-            self.hub
+        let c2 = c.clone();
+        let r = self.hub
                 .write_by(&c, move |op| {
                     Box::pin(async move {
                         let seat = crate::agents::seat(&mut op.tx, &me, agent.as_deref(), op.now).await?;
@@ -613,8 +617,8 @@ impl ConcordServer {
                         ops::tasks::claim_as(op, &me, seat.task_agent().as_deref(), &p.task_id).await
                     })
                 })
-                .await,
-        )
+                .await;
+        reply(self.with_cache_hints(&c2, r).await)
     }
 
     #[tool(
@@ -996,6 +1000,29 @@ impl ConcordServer {
 }
 
 impl ConcordServer {
+    /// Adds the team's cached notes about the code of a task just claimed (`cache_hints`).
+    async fn with_cache_hints(&self, c: &Caller, r: HubResult<Value>) -> HubResult<Value> {
+        let mut v = r?;
+        let claimed = if v["task"].is_object() { &v["task"] } else { &v["claimed"]["task"] };
+        let Some(id) = claimed["id"].as_str().map(String::from) else { return Ok(v) };
+        let task: Option<crate::model::Task> =
+            sqlx::query_as("SELECT * FROM tasks WHERE namespace_id = $1 AND id = $2")
+                .bind(&c.namespace)
+                .bind(&id)
+                .fetch_optional(&self.hub.pool)
+                .await?;
+        if let Some(t) = task {
+            let hints = crate::cache::hints(&self.hub, &c.namespace, &c.member, &t).await.unwrap_or_default();
+            if !hints.is_empty() {
+                v["cache_hints"] = json!(hints);
+                v["cache_hint"] = json!(
+                    "The team cached notes about this code: read them with cache_get before exploring the files."
+                );
+            }
+        }
+        Ok(v)
+    }
+
     /// For an escalated negotiation that waits for this member, asks the human directly
     /// through a form when the client supports it. Any failure falls back to the agent.
     async fn ask_human(&self, c: &Caller, peer: &Peer<RoleServer>, id: &str) -> Option<HumanDecision> {
@@ -1135,7 +1162,7 @@ impl ServerHandler for ConcordServer {
                 .await
                 .map(|p| (ops::plan::to_markdown(&p), "text/markdown"))
         } else if uri == "concord://inbox" {
-            ops::sync::sync(&self.hub, &c, None, Some(20)).await.map(|v| (v.to_string(), "application/json"))
+            ops::sync::sync(&self.hub, &c, None, Some(20), false).await.map(|v| (v.to_string(), "application/json"))
         } else if let Some(id) = uri.strip_prefix("concord://tasks/") {
             let id = id.to_string();
             self.read(|conn| Box::pin(async move { ops::tasks::get(conn, &c.namespace, &c.member, &id).await }))

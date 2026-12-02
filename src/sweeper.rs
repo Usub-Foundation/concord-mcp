@@ -45,6 +45,7 @@ impl Hub {
             .await?;
         crate::cache::sweep(self).await?;
         crate::secrets::sweep(self).await?;
+        crate::autotake::tick(self).await?;
         Ok(report)
     }
 }

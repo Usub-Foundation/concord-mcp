@@ -5,6 +5,7 @@ pub mod admin;
 pub mod changes;
 pub mod import;
 pub mod negotiate;
+pub mod offers;
 pub mod plan;
 pub mod sync;
 pub mod tasks;

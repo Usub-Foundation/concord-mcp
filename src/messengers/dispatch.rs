@@ -60,6 +60,12 @@ enum Actionable {
     Negotiation(Negotiation),
     Review(Task),
     Secret(String),
+    /// New work for the person: take it (themselves or a model) or decline it. `held`: it is
+    /// already theirs (given to them), so only routing to a model or declining makes sense.
+    Offer {
+        task: Task,
+        held: bool,
+    },
 }
 
 /// What one person gets for one event.
@@ -232,6 +238,10 @@ struct Subject {
     task_owner: Option<String>,
     secret_rationale: Option<String>,
     secret_pending: bool,
+    /// People who declined the task.
+    declined_by: Vec<String>,
+    /// The tracker issue of the task: (key, url).
+    tracker: Option<(String, String)>,
 }
 
 async fn subject(conn: &mut sqlx::PgConnection, ns: &str, e: &EventRow) -> Result<Subject> {
@@ -242,6 +252,8 @@ async fn subject(conn: &mut sqlx::PgConnection, ns: &str, e: &EventRow) -> Resul
         task_owner: None,
         secret_rationale: None,
         secret_pending: false,
+        declined_by: vec![],
+        tracker: None,
     };
     let entity = e.entity.as_deref();
     if e.kind.starts_with("negotiation.") || e.kind == "decision.recorded" {
@@ -262,9 +274,19 @@ async fn subject(conn: &mut sqlx::PgConnection, ns: &str, e: &EventRow) -> Resul
         }
     } else if e.kind.starts_with("task.") {
         if let Some(id) = entity {
-            s.task = load_task(conn, ns, id).await?;
+            s.task = load_task(&mut *conn, ns, id).await?;
             let area = s.task.as_ref().and_then(|t| t.area.clone());
-            s.task_owner = area_owner(conn, ns, area.as_deref()).await?;
+            s.task_owner = area_owner(&mut *conn, ns, area.as_deref()).await?;
+            if matches!(e.kind.as_str(), "task.imported" | "task.created" | "task.accepted" | "task.assigned") {
+                let rows: Vec<(String,)> =
+                    sqlx::query_as("SELECT principal_id FROM task_declines WHERE namespace_id = $1 AND task_id = $2")
+                        .bind(ns)
+                        .bind(id)
+                        .fetch_all(&mut *conn)
+                        .await?;
+                s.declined_by = rows.into_iter().map(|(p,)| p).collect();
+                s.tracker = crate::ops::offers::tracker_link(&mut *conn, ns, id).await?;
+            }
         }
     } else if e.kind == "secret.update_requested"
         && let Some(id) = e.data["request_id"].as_str()
@@ -325,6 +347,16 @@ fn classify(e: &EventRow, s: &Subject, p: &str) -> Option<Note> {
         return other(if mine { "my_tasks" } else { "everything" }).map(|mut note| {
             note.comment = mine.then_some(comment);
             note
+        });
+    }
+    if let Some(t) = &s.task
+        && let Some(held) = offer_for(e, t, s, p)
+    {
+        return Some(Note {
+            category: "attention",
+            actionable: Some(Actionable::Offer { task: t.clone(), held }),
+            extra: task_text(t, s.tracker.as_ref()),
+            comment: Some(json!({ "to": (e.actor != p).then(|| e.actor.clone()), "task_id": t.id })),
         });
     }
     if kind == "task.submit"
@@ -399,6 +431,46 @@ fn classify(e: &EventRow, s: &Subject, p: &str) -> Option<Note> {
     other("everything")
 }
 
+/// Whether this event offers `t` to `p`: new open work in their area (`Some(false)`), or work
+/// just given to them (`Some(true)`). Declined tasks are not offered again.
+fn offer_for(e: &EventRow, t: &Task, s: &Subject, p: &str) -> Option<bool> {
+    if s.declined_by.iter().any(|d| d == p) {
+        return None;
+    }
+    match e.kind.as_str() {
+        "task.imported" | "task.created" | "task.accepted"
+            if t.status() == TaskStatus::Open
+                && s.task_owner.as_deref() == Some(p)
+                && (e.actor != p || e.kind == "task.imported") =>
+        {
+            Some(false)
+        }
+        "task.assigned"
+            if e.data["to"].as_str() == Some(p)
+                && t.assignee.as_deref() == Some(p)
+                && t.status() == TaskStatus::Claimed =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+/// The task's own words for a notification (they were written by someone else).
+fn task_text(t: &Task, tracker: Option<&(String, String)>) -> String {
+    let mut out = format!("\n{} · {} · {}", t.kind, t.priority, t.area.as_deref().unwrap_or("shared"));
+    if !t.description.trim().is_empty() {
+        out.push_str(&format!("\n\n{}", truncate(t.description.trim(), 600)));
+    }
+    if !t.acceptance.trim().is_empty() {
+        out.push_str(&format!("\n\nDone when: {}", truncate(t.acceptance.trim(), 300)));
+    }
+    if let Some((key, url)) = tracker {
+        out.push_str(&format!("\n\nTracker: {key} {url}"));
+    }
+    out
+}
+
 fn channel_category(kind: &str) -> &'static str {
     if kind.starts_with("task.") {
         "tasks"
@@ -464,11 +536,42 @@ async fn buttons(
             ("Approve", "approve", false, Act::Secret { ns: ns.clone(), request_id: id.clone(), approve: true }, true),
             ("Reject", "reject", true, Act::Secret { ns, request_id: id.clone(), approve: false }, false),
         ],
+        Actionable::Offer { .. } => vec![],
     };
     let mut out = vec![];
     for (label, word, danger, act, human_only) in specs {
         let action = inbound::create_action(&mut *conn, p, &group, act, expires).await?;
         out.push((Button { label: label.into(), action, word: word.into(), danger }, human_only));
+    }
+    if let Actionable::Offer { task, held } = a {
+        // With several models: "Auto" (the coordinating one) and each model; else just "Take".
+        let models: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, label FROM agents WHERE principal_id = $1 AND active ORDER BY priority, id LIMIT 3",
+        )
+        .bind(p)
+        .fetch_all(&mut *conn)
+        .await?;
+        let take = |agent: Option<String>| Act::Take { ns: ctx.ns.clone(), task_id: task.id.clone(), agent };
+        let mut specs: Vec<(String, String, Act, bool)> = vec![];
+        if models.len() >= 2 {
+            specs.push(("Auto".into(), "auto".into(), take(None), false));
+            for (id, label) in &models {
+                let name = if label.trim().is_empty() { id.clone() } else { truncate(label.trim(), 30) };
+                specs.push((name, id.clone(), take(Some(id.clone())), false));
+            }
+        } else if !held {
+            specs.push(("Take".into(), "take".into(), take(None), false));
+        }
+        specs.push((
+            "Decline".into(),
+            "decline".into(),
+            Act::Decline { ns: ctx.ns.clone(), task_id: task.id.clone() },
+            true,
+        ));
+        for (label, word, act, danger) in specs {
+            let action = inbound::create_action(&mut *conn, p, &group, act, expires).await?;
+            out.push((Button { label, action, word, danger }, false));
+        }
     }
     Ok(out)
 }

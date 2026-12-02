@@ -30,6 +30,10 @@ pub const MAX_AGENTS: i64 = 20;
 pub struct AgentRow {
     pub id: String,
     pub label: String,
+    /// The tool it works in (see `catalog`), "" when unknown.
+    pub tool: String,
+    /// The model it runs, as the tool names it ("" = the tool's default).
+    pub model: String,
     pub priority: i32,
     pub active: bool,
     #[serde(serialize_with = "ser_opt_ts")]
@@ -105,7 +109,7 @@ pub async fn set_settings(hub: &Hub, principal: &str, s: &PersonSettings) -> Res
 /// Every model of a person, best priority first (inactive ones last).
 pub async fn list(conn: &mut PgConnection, principal: &str) -> Result<Vec<AgentRow>> {
     Ok(sqlx::query_as(
-        "SELECT id, label, priority, active, last_seen_at, created_at FROM agents WHERE principal_id = $1
+        "SELECT id, label, tool, model, priority, active, last_seen_at, created_at FROM agents WHERE principal_id = $1
          ORDER BY active DESC, priority, id",
     )
     .bind(principal)
@@ -162,6 +166,14 @@ pub async fn view(conn: &mut PgConnection, principal: &str, ns: Option<&str>, no
         }
         None => vec![],
     };
+    let running: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT agent_id, COUNT(*) FROM agent_runs WHERE principal_id = $1 AND finished_at IS NULL
+           AND heartbeat_at > $2 GROUP BY agent_id",
+    )
+    .bind(principal)
+    .bind(now - time::Duration::seconds(crate::runner::LIVE_SECS))
+    .fetch_all(&mut *conn)
+    .await?;
     let list: Vec<Value> = agents
         .iter()
         .map(|a| {
@@ -171,9 +183,15 @@ pub async fn view(conn: &mut PgConnection, principal: &str, ns: Option<&str>, no
                 .filter(|(ag, _)| ag.as_deref() == Some(a.id.as_str()) || (is_coord && ag.is_none()))
                 .map(|(_, n)| n)
                 .sum();
+            let tool = crate::catalog::tool(&a.tool);
             json!({
                 "id": a.id,
                 "label": a.label,
+                "tool": a.tool,
+                "tool_name": tool.map(|t| t.name),
+                "model": a.model,
+                "can_run": tool.is_some_and(|t| t.run.is_some()),
+                "running": running.iter().find(|(id, _)| *id == a.id).map(|(_, n)| *n).unwrap_or(0),
                 "priority": a.priority,
                 "active": a.active,
                 "online": a.active && online(a, now, settings.coordinator_timeout_secs),
@@ -192,7 +210,7 @@ pub async fn view(conn: &mut PgConnection, principal: &str, ns: Option<&str>, no
 
 async fn load(conn: &mut PgConnection, principal: &str, id: &str) -> Result<AgentRow> {
     let row: Option<AgentRow> = sqlx::query_as(
-        "SELECT id, label, priority, active, last_seen_at, created_at FROM agents WHERE principal_id = $1 AND id = $2",
+        "SELECT id, label, tool, model, priority, active, last_seen_at, created_at FROM agents WHERE principal_id = $1 AND id = $2",
     )
     .bind(principal)
     .bind(id)
@@ -201,11 +219,63 @@ async fn load(conn: &mut PgConnection, principal: &str, id: &str) -> Result<Agen
     row.ok_or_else(|| HubError::not_found(format!("model {id} not found")))
 }
 
+/// What a person gives when adding a model. Everything but the tool is optional: the id and
+/// the name are made from the tool and the model.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct NewAgent {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+fn clean_model(model: &str) -> Result<String> {
+    let m = model.trim();
+    if m.chars().count() > 100 || m.chars().any(|c| c.is_control()) {
+        return Err(HubError::invalid("model: at most 100 printable characters"));
+    }
+    Ok(m.to_string())
+}
+
+fn clean_tool(tool: &str) -> Result<String> {
+    let t = tool.trim();
+    if t.is_empty() {
+        return Ok("other".into());
+    }
+    crate::catalog::tool(t)
+        .map(|t| t.id.to_string())
+        .ok_or_else(|| HubError::invalid(format!("unknown tool {t:?} (see /api/v1/model-catalog)")))
+}
+
 /// Adds a model and issues its token. Returns the model, the token id and the raw token (shown once).
-pub async fn create(hub: &Hub, principal: &str, id: &str, label: &str, by: &str) -> Result<(AgentRow, String, String)> {
-    let id = id.trim().to_lowercase();
-    valid_slug("model", &id)?;
+pub async fn create(hub: &Hub, principal: &str, n: NewAgent, by: &str) -> Result<(AgentRow, String, String)> {
+    let tool = clean_tool(&n.tool)?;
+    let model = clean_model(&n.model)?;
+    let explicit = n.id.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_lowercase);
     let mut conn = hub.pool.acquire().await?;
+    let id = match explicit {
+        Some(id) => id,
+        None => {
+            // A free id from the tool and model: opus-5-5, opus-5-5-2, ...
+            let base = crate::catalog::id_for(&tool, &model);
+            let taken: Vec<(String,)> =
+                sqlx::query_as("SELECT id FROM agents WHERE principal_id = $1 AND active AND starts_with(id, $2)")
+                    .bind(principal)
+                    .bind(&base)
+                    .fetch_all(&mut *conn)
+                    .await?;
+            let taken: Vec<String> = taken.into_iter().map(|(i,)| i).collect();
+            (1..)
+                .map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") })
+                .find(|c| !taken.contains(c))
+                .unwrap_or(base)
+        }
+    };
+    valid_slug("model", &id)?;
     let (count, max): (i64, Option<i32>) =
         sqlx::query_as("SELECT COUNT(*), MAX(priority) FROM agents WHERE principal_id = $1 AND active")
             .bind(principal)
@@ -214,15 +284,19 @@ pub async fn create(hub: &Hub, principal: &str, id: &str, label: &str, by: &str)
     if count >= MAX_AGENTS {
         return Err(HubError::invalid(format!("at most {MAX_AGENTS} active models per person")));
     }
-    let label: String = label.trim().chars().take(100).collect();
+    let label: String = n.label.trim().chars().take(100).collect();
+    let label = if label.is_empty() { crate::catalog::label_for(&tool, &model) } else { label };
     let r = sqlx::query(
-        "INSERT INTO agents (principal_id, id, label, priority, created_at) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (principal_id, id) DO UPDATE SET active = TRUE, label = EXCLUDED.label, priority = EXCLUDED.priority
+        "INSERT INTO agents (principal_id, id, label, tool, model, priority, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (principal_id, id) DO UPDATE SET active = TRUE, label = EXCLUDED.label, priority = EXCLUDED.priority,
+                tool = EXCLUDED.tool, model = EXCLUDED.model
          WHERE NOT agents.active",
     )
     .bind(principal)
     .bind(&id)
     .bind(&label)
+    .bind(&tool)
+    .bind(&model)
     .bind(max.map(|m| m + 10).unwrap_or(10))
     .bind(hub.now())
     .execute(&mut *conn)
@@ -236,7 +310,7 @@ pub async fn create(hub: &Hub, principal: &str, id: &str, label: &str, by: &str)
     if r.rows_affected() == 0 {
         return Err(HubError::conflict(format!("you already have a model {id}"), json!({})));
     }
-    let token_label = if label.is_empty() { format!("model {id}") } else { format!("model {id} ({label})") };
+    let token_label = format!("model {id} ({label})");
     let (tok_id, raw) =
         access::issue_token_with(hub, principal, &token_label, by, TokenScope::Agent, Some(&id)).await?;
     let row = load(&mut conn, principal, &id).await?;
@@ -274,13 +348,38 @@ pub async fn reorder(hub: &Hub, principal: &str, order: &[String]) -> Result<Vec
     Ok(out)
 }
 
-pub async fn rename(hub: &Hub, principal: &str, id: &str, label: &str) -> Result<AgentRow> {
+/// Changes a model's name, tool or model; fields left `None` stay.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentPatch {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub tool: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+pub async fn update(hub: &Hub, principal: &str, id: &str, p: AgentPatch) -> Result<AgentRow> {
     let mut conn = hub.pool.acquire().await?;
-    load(&mut conn, principal, id).await?;
-    sqlx::query("UPDATE agents SET label = $3 WHERE principal_id = $1 AND id = $2")
+    let cur = load(&mut conn, principal, id).await?;
+    let tool = match &p.tool {
+        Some(t) => clean_tool(t)?,
+        None => cur.tool.clone(),
+    };
+    let model = match &p.model {
+        Some(m) => clean_model(m)?,
+        None => cur.model.clone(),
+    };
+    let label = match &p.label {
+        Some(l) => l.trim().chars().take(100).collect::<String>(),
+        None => cur.label.clone(),
+    };
+    sqlx::query("UPDATE agents SET label = $3, tool = $4, model = $5 WHERE principal_id = $1 AND id = $2")
         .bind(principal)
         .bind(id)
-        .bind(label.trim().chars().take(100).collect::<String>())
+        .bind(label)
+        .bind(tool)
+        .bind(model)
         .execute(&mut *conn)
         .await?;
     load(&mut conn, principal, id).await
@@ -367,6 +466,8 @@ mod tests {
         AgentRow {
             id: id.into(),
             label: String::new(),
+            tool: String::new(),
+            model: String::new(),
             priority: prio,
             active,
             last_seen_at: seen_min_ago.map(|m| now - time::Duration::minutes(m)),

@@ -430,3 +430,42 @@ dialog[open] { animation: rise 220ms var(--ease); }
   * { animation: none !important; transition: none !important; }
 }
 .input.narrow { width: 160px; flex: none; }
+
+/* Tools people connect as models */
+.tool-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 8px; }
+.tool-choice {
+  display: grid; grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; align-items: center;
+  padding: 10px 12px; text-align: left; font: inherit; color: var(--text); cursor: pointer;
+  background: transparent; border: 1px solid var(--line-strong); border-radius: var(--r-ctl);
+  transition: background 120ms var(--ease), border-color 120ms var(--ease);
+}
+.tool-choice .tool-mark { grid-row: 1 / span 2; }
+.tool-choice .tool-name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-choice .muted { font-size: 12px; line-height: 16px; }
+.tool-choice:hover { background: var(--raised); }
+.tool-choice[aria-checked="true"] { border-color: var(--accent); background: var(--accent-wash); }
+.tool-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tool-mark { flex: none; display: block; }
+.model-cell { display: flex; align-items: center; gap: 12px; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.stack-tight { display: flex; flex-direction: column; gap: 6px; }
+.stack > .section-title { margin: 8px 0 0; }
+details.more summary { cursor: pointer; color: var(--text-2); font-size: 13px; width: max-content; }
+details.more[open] summary { margin-bottom: 8px; }
+.check.inline { display: inline-flex; }
+.grow { flex: 1; }
+.dlg-foot .grow { min-width: 0; }
+.empty-card .row { margin-top: 4px; }
+.autotake { display: flex; flex-direction: column; gap: 16px; }
+.form-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.form-grid.three .input { width: 100%; }
+.check.inline { gap: 6px; margin-right: 8px; }
+.model-cell .cell-main span { white-space: nowrap; }
+.section-head { flex-wrap: wrap; }
+.row.answer select.input { flex: 0 1 280px; }
+@media (max-width: 720px) {
+  .tool-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tool-choice { padding: 8px 10px; }
+  .dlg-head .head-actions { width: auto; margin-left: auto; }
+  .form-grid.three { grid-template-columns: 1fr; }
+}

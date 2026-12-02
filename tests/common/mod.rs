@@ -129,7 +129,8 @@ impl Env {
 
     /// Adds a model to `who` and remembers its token under "who/model".
     pub async fn add_model(&mut self, who: &str, model: &str) {
-        let (_, _, raw) = concord_mcp::agents::create(&self.hub, who, model, model, "test").await.unwrap();
+        let n = concord_mcp::agents::NewAgent { id: Some(model.into()), label: model.into(), ..Default::default() };
+        let (_, _, raw) = concord_mcp::agents::create(&self.hub, who, n, "test").await.unwrap();
         self.tokens.insert(format!("{who}/{model}"), raw);
     }
 

@@ -9,6 +9,7 @@ pub mod connectors;
 pub mod inbox;
 pub mod me;
 pub mod messengers;
+pub mod runner;
 pub mod secrets;
 
 use std::sync::Arc;
@@ -143,6 +144,7 @@ pub fn router() -> Router<Arc<Gate>> {
         .merge(cache::router())
         .merge(secrets::router())
         .merge(messengers::router())
+        .merge(runner::router())
 }
 
 // ---------- session ----------

@@ -5,7 +5,9 @@
 pub mod access;
 pub mod agents;
 pub mod api;
+pub mod autotake;
 pub mod cache;
+pub mod catalog;
 pub mod clock;
 pub mod connectors;
 pub mod error;
@@ -19,6 +21,7 @@ pub mod model;
 pub mod notify;
 pub mod ops;
 pub mod policy;
+pub mod runner;
 pub mod secrets;
 pub mod session_store;
 pub mod sweeper;

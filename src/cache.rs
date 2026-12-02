@@ -882,6 +882,63 @@ pub async fn stats(hub: &Hub, ns: &str) -> Result<Value> {
     }))
 }
 
+/// The fixed start of a path glob: "server/api/**" → "server/api".
+fn glob_root(g: &str) -> String {
+    let end = g.find(['*', '?', '[', '{']).unwrap_or(g.len());
+    g[..end].trim_matches('/').to_string()
+}
+
+/// Notes the team cached about the code `tasks` touch (`code:<path>` keys under their areas'
+/// paths) and about the tasks themselves (`task:<id>:...`), most read first, per task id.
+/// They let an agent read a summary instead of the same files again.
+pub async fn hints_for(hub: &Hub, ns: &str, principal: &str, tasks: &[&crate::model::Task]) -> Result<Value> {
+    let mut out = serde_json::Map::new();
+    if tasks.is_empty() || !effective(hub, ns).await?.enabled {
+        return Ok(Value::Object(out));
+    }
+    let code = list(hub, ns, principal, Scope::Workspace, Some("code:"), 1000).await?;
+    let code: Vec<Value> = code["entries"].as_array().cloned().unwrap_or_default();
+    let areas: Vec<(String, Json<Vec<String>>)> =
+        sqlx::query_as("SELECT name, paths FROM areas WHERE namespace_id = $1").bind(ns).fetch_all(&hub.pool).await?;
+    for t in tasks {
+        let roots: Vec<String> = t
+            .area
+            .as_deref()
+            .and_then(|a| areas.iter().find(|(n, _)| n == a))
+            .map(|(_, p)| p.0.iter().map(|g| glob_root(g)).collect())
+            .unwrap_or_default();
+        let mut picked: Vec<&Value> = code
+            .iter()
+            .filter(|e| {
+                let k = e["key"].as_str().unwrap_or("").trim_start_matches("code:").trim_matches('/');
+                roots.is_empty()
+                    || roots
+                        .iter()
+                        .any(|r| r.is_empty() || k.starts_with(r.as_str()) || (!k.is_empty() && r.starts_with(k)))
+            })
+            .collect();
+        picked.sort_by_key(|e| std::cmp::Reverse(e["hits"].as_i64().unwrap_or(0)));
+        picked.truncate(if roots.is_empty() { 5 } else { 10 });
+        let own = list(hub, ns, principal, Scope::Workspace, Some(&format!("task:{}:", t.id)), 10).await?;
+        let mut items: Vec<Value> = picked
+            .into_iter()
+            .chain(own["entries"].as_array().map(|a| a.iter()).into_iter().flatten())
+            .map(|e| json!({ "key": e["key"], "written_by": e["written_by"], "written_at": e["written_at"], "hits": e["hits"] }))
+            .collect();
+        items.dedup_by(|a, b| a["key"] == b["key"]);
+        if !items.is_empty() {
+            out.insert(t.id.clone(), Value::Array(items));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
+/// `hints_for` for one task.
+pub async fn hints(hub: &Hub, ns: &str, principal: &str, task: &crate::model::Task) -> Result<Vec<Value>> {
+    let v = hints_for(hub, ns, principal, &[task]).await?;
+    Ok(v[&task.id].as_array().cloned().unwrap_or_default())
+}
+
 /// Deletes expired Postgres entries (sweeper).
 pub async fn sweep(hub: &Hub) -> Result<u64> {
     let r = sqlx::query("DELETE FROM cache_entries WHERE expires_at < $1").bind(hub.now()).execute(&hub.pool).await?;
@@ -912,5 +969,13 @@ mod tests {
         assert!(check_key(&"x".repeat(MAX_KEY + 1)).is_err());
         assert_eq!(Scope::Private.tag("bob"), "p:bob");
         assert_eq!(Scope::Workspace.tag("bob"), "ws");
+    }
+
+    #[test]
+    fn glob_roots() {
+        assert_eq!(glob_root("server/api/**"), "server/api");
+        assert_eq!(glob_root("web/*.ts"), "web");
+        assert_eq!(glob_root("**/*.sql"), "");
+        assert_eq!(glob_root("docs/"), "docs");
     }
 }

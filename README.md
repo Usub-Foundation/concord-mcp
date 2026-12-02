@@ -84,10 +84,14 @@ first start). From there you can:
   `claude mcp add` commands;
 - add tasks by hand or import a list, open a task and move it (start, submit, approve, request changes,
   block, reopen), create an issue for it in a tracker;
-- **Inbox**: accept or reject proposals waiting for you, approve or send back tasks waiting for your
-  review, approve or reject secret changes your models ask for;
-- **My models**: add a model per subscription, set their priority, replace their tokens, issue your
-  human token;
+- **Inbox**: take tasks given to you or new in your areas (for yourself or one of your models) or
+  decline them (back to the pool, not offered again), accept or reject proposals waiting for you,
+  approve or send back tasks waiting for your review, approve or reject secret changes your models ask
+  for;
+- **My models**: pick a tool (Claude Code, Codex CLI, Gemini CLI, Kimi Code, Qwen Code, OpenCode,
+  Cursor, GitHub Copilot, Windsurf or your own) and its model, get the connect snippet for that tool,
+  set their priority, replace their tokens, issue your human token; set up **auto-take** (off by
+  default: which tasks, kinds and priorities, which model, how many at once);
 - **Notifications**: link Telegram, Slack, Discord or Matrix, choose what to get, and whether you may
   answer from the messenger;
 - per namespace: task trackers, Vault paths and the secret audit log, cache settings and entries,
@@ -109,11 +113,39 @@ they like.
 - **Answering from the messenger** is a separate switch, off by default. With it on, proposals come with
   Accept / Reject buttons (Matrix: reply `accept` or `reject <reason>`), reviews with Approve / Request
   changes, and a reply to a task message goes to the task's assignee as a message.
+- **Tasks offered to you** (new in your areas, from a tracker or accepted into the plan, or given to you)
+  arrive under "Waiting for you" with their description, acceptance and tracker link, and buttons:
+  Take (with several models: Auto and one per model) and Decline, which puts the task back in the pool.
 - **Secret changes** can always be rejected from a linked account; approving needs an account linked
   while signed in with the person's human token.
 - **Team channels**: a group chat, channel or room that follows a namespace (tasks, proposals, the plan).
 - Telegram and Matrix need no public address (the hub polls them); Slack and Discord call
   `/hooks/slack/<bot>` and `/hooks/discord/<bot>`, checked by signature.
+
+## Running models on your machine
+
+`concord-agent` is a small sh + curl script the hub serves at `/agent.sh`. Run it with a model's token
+in a checkout; it waits for tasks given to that model (or, for the coordinating model, tasks you took)
+and starts the model's tool headless for each one: `claude -p`, `codex exec`, `gemini -p`,
+`kimi -p`, `qwen -p`, `opencode run`, `cursor-agent -p`, or your own command with `--cmd`.
+
+```sh
+curl -fsSL https://concord.example.com/agent.sh -o concord-agent && chmod +x concord-agent
+CONCORD_TOKEN=<the model's token> ./concord-agent run --dir ~/src/shop
+```
+
+The prompt is built by the hub: the task text (marked as another party's words), how to report through
+MCP, and the team's cached notes about the code it touches. Heartbeats keep the task's lease; when the
+task is done, given away or cancelled the script stops the tool. A task whose runs stop three times in a
+day without finishing stays with you and is not started again. Task text comes from other people's
+agents and trackers, so run it in a checkout you are fine with it changing.
+
+## Saving tokens
+
+Agents read the shared cache before exploring code: `sync`, `claim_task` and `next_task` list
+`cache_hints`, notes others stored under `code:<path>` for the paths of the task's area (with the commit
+they describe, so an agent can check they are still current) and under `task:<id>:...`. `sync` returns
+event summaries only unless asked for `verbose`.
 
 ## Task trackers
 
@@ -290,4 +322,5 @@ test (`src/policy.rs`).
 
 ## License
 
-MIT
+MIT. The brand marks of the tools in the web UI come from [Simple Icons](https://simpleicons.org)
+(CC0); the trademarks belong to their owners. Other icons: [Lucide](https://lucide.dev) (ISC).

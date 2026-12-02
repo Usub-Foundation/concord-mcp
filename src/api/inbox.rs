@@ -27,6 +27,8 @@ pub fn router() -> Router<Arc<Gate>> {
         .route("/api/v1/namespaces/{ns}/tasks/{id}", get(get_task))
         .route("/api/v1/namespaces/{ns}/tasks/{id}/status", post(set_status))
         .route("/api/v1/namespaces/{ns}/tasks/{id}/push", post(push_task))
+        .route("/api/v1/namespaces/{ns}/tasks/{id}/take", post(take_task))
+        .route("/api/v1/namespaces/{ns}/tasks/{id}/decline", post(decline_task))
 }
 
 #[derive(Deserialize, Default)]
@@ -87,15 +89,106 @@ pub async fn items(gate: &Gate, a: &access::Actor) -> Result<Value, ApiError> {
             v
         }));
     }
+    let mut offers: Vec<Value> = vec![];
+    for n in &namespaces {
+        if n.role == crate::model::Role::Viewer {
+            continue;
+        }
+        for mut o in ops::offers::offers(&mut conn, &n.id, &a.principal).await? {
+            o["namespace"] = json!(n.id);
+            o["namespace_name"] = json!(n.name);
+            offers.push(o);
+        }
+    }
     let secrets = crate::secrets::pending_for(&mut conn, &a.principal).await?;
-    let total = negotiations.len() + reviews.len() + secrets.len();
+    let models = crate::agents::view(&mut conn, &a.principal, None, gate.hub.now()).await?;
+    // Open work in one's areas is listed but not counted: only what was given to the person is.
+    let given = offers.iter().filter(|o| o["offer"] == "given_to_you").count();
+    let total = negotiations.len() + reviews.len() + secrets.len() + given;
     Ok(json!({
         "negotiations": negotiations,
         "reviews": reviews,
+        "offers": offers,
+        "your_models": models_brief(&models),
         "secret_requests": secrets,
         "total": total,
         "human_present": a.human_present(),
     }))
+}
+
+/// The person's active models, best priority first: what "Give to" offers.
+fn models_brief(view: &Value) -> Value {
+    let list: Vec<Value> = view["models"]
+        .as_array()
+        .map(|m| {
+            m.iter()
+                .filter(|x| x["active"] == json!(true))
+                .map(|x| json!({ "id": x["id"], "label": x["label"], "tool": x["tool"], "online": x["online"], "coordinator": x["coordinator"] }))
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(list)
+}
+
+#[derive(Deserialize, Default)]
+struct TakeBody {
+    /// One of your models; empty = your coordinating model (or you, without models).
+    #[serde(default)]
+    agent: Option<String>,
+}
+
+/// Take a task offered to you, for yourself or one of your models.
+async fn take_task(
+    State(gate): State<Arc<Gate>>,
+    Auth(a): Auth,
+    Path((ns, id)): Path<(String, String)>,
+    body: Option<Json<TakeBody>>,
+) -> ApiResult {
+    need_read(&a, &ns)?;
+    if !a.scope.ui() {
+        return Err(forbidden("a model takes work with claim_task; this is for the person"));
+    }
+    let caller = gate.enter(&a, &ns).await?;
+    if !caller.role.can_write() {
+        return Err(forbidden("you are a viewer in this namespace (read-only)"));
+    }
+    let agent = body.and_then(|b| b.0.agent).filter(|x| !x.trim().is_empty());
+    let me = caller.member.clone();
+    let v = gate
+        .hub
+        .write_by(&caller, move |op| Box::pin(async move { ops::offers::take(op, &me, &id, agent.as_deref()).await }))
+        .await?;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize, Default)]
+struct DeclineBody {
+    #[serde(default)]
+    note: String,
+}
+
+/// "Not for me": back to the pool, and not offered to you again.
+async fn decline_task(
+    State(gate): State<Arc<Gate>>,
+    Auth(a): Auth,
+    Path((ns, id)): Path<(String, String)>,
+    body: Option<Json<DeclineBody>>,
+) -> ApiResult {
+    need_read(&a, &ns)?;
+    if !a.scope.ui() {
+        return Err(forbidden("a model gives work back with set_task_status(action=release)"));
+    }
+    let caller = gate.enter(&a, &ns).await?;
+    if !caller.role.can_write() {
+        return Err(forbidden("you are a viewer in this namespace (read-only)"));
+    }
+    let note = body.map(|b| b.0.note).unwrap_or_default();
+    let me = caller.member.clone();
+    let v = gate
+        .hub
+        .write_by(&caller, move |op| Box::pin(async move { ops::offers::decline(op, &me, &id, &note).await }))
+        .await?;
+    Ok(Json(v))
 }
 
 async fn inbox(State(gate): State<Arc<Gate>>, Auth(a): Auth) -> ApiResult {
@@ -146,7 +239,29 @@ async fn get_task(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path((ns, id)): 
     let mut conn = gate.hub.pool.acquire().await?;
     let mut v = ops::tasks::get(&mut conn, &ns, &a.principal, &id).await?;
     let caller = reader(&a, &ns)?;
-    v["your_actions"] = json!(actions_for(&v["task"], &caller.member, caller.role.can_write()));
+    let mut actions = actions_for(&v["task"], &caller.member, caller.role.can_write());
+    if caller.role.can_write() && a.scope.ui() {
+        let t = &v["task"];
+        let mine = t["assignee"].as_str() == Some(caller.member.as_str());
+        let declined = ops::offers::declined(&mut conn, &ns, t["id"].as_str().unwrap_or(""), &caller.member).await?;
+        match t["status"].as_str().unwrap_or("") {
+            "open" => {
+                actions.push("take");
+                if !declined {
+                    actions.push("decline");
+                }
+            }
+            // Giving it back is the usual "release"; here it can go to one of the person's models.
+            "claimed" | "in_progress" | "blocked" if mine => actions.push("give"),
+            _ => {}
+        }
+    }
+    v["your_actions"] = json!(actions);
+    if let Some((key, url)) = ops::offers::tracker_link(&mut conn, &ns, &id).await? {
+        v["tracker"] = json!({ "key": key, "url": url });
+    }
+    let models = crate::agents::view(&mut conn, &caller.member, None, gate.hub.now()).await?;
+    v["your_models"] = models_brief(&models);
     Ok(Json(v))
 }
 

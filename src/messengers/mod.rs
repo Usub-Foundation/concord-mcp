@@ -671,7 +671,10 @@ pub async fn test_link(hub: &Hub, principal: &str, id: &str) -> Result<Value> {
 
 /// Kinds of notifications a person can choose.
 pub const PERSONAL_EVENTS: &[(&str, &str)] = &[
-    ("attention", "Waiting for you: proposals to answer, reviews, secret changes your models ask for"),
+    (
+        "attention",
+        "Waiting for you: proposals to answer, reviews, secret changes your models ask for, new tasks in your areas and tasks given to you",
+    ),
     ("my_tasks", "Changes to tasks you hold or created"),
     ("messages", "Messages addressed to you"),
     ("area", "New and proposed tasks in areas you own"),

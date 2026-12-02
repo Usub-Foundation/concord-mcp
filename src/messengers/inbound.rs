@@ -29,6 +29,10 @@ pub enum Act {
     Review { ns: String, task_id: String, approve: bool },
     /// Approve or reject a secret change one's own model asked for.
     Secret { ns: String, request_id: String, approve: bool },
+    /// Take an offered task: for the person (their coordinating model) or one of their models.
+    Take { ns: String, task_id: String, agent: Option<String> },
+    /// Decline an offered task: back to the pool, not offered again.
+    Decline { ns: String, task_id: String },
 }
 
 impl Act {
@@ -37,14 +41,18 @@ impl Act {
     }
     fn ns(&self) -> &str {
         match self {
-            Act::Negotiation { ns, .. } | Act::Review { ns, .. } | Act::Secret { ns, .. } => ns,
+            Act::Negotiation { ns, .. }
+            | Act::Review { ns, .. }
+            | Act::Secret { ns, .. }
+            | Act::Take { ns, .. }
+            | Act::Decline { ns, .. } => ns,
         }
     }
     fn prompt(&self) -> &'static str {
         match self {
             Act::Negotiation { .. } => "Why do you reject it? Send the reason.",
             Act::Review { .. } => "What should change? Send it.",
-            Act::Secret { .. } => "Send a note.",
+            Act::Secret { .. } | Act::Take { .. } | Act::Decline { .. } => "Send a note.",
         }
     }
 }
@@ -121,12 +129,12 @@ fn link_command(text: &str) -> Option<&str> {
 fn help(hub: &Hub, linked: bool) -> String {
     if linked {
         format!(
-            "concord: press the buttons under a notification, or reply to it, to answer. Settings: {}/#/settings",
+            "concord: press the buttons under a notification, or reply to it, to answer. Settings: {}/#/me/notifications",
             hub.public_url()
         )
     } else {
         format!(
-            "concord: this account is not linked yet. Get a code in concord ({}/#/settings → Messengers) and send: link CODE",
+            "concord: this account is not linked yet. Get a code in concord ({}/#/me/notifications) and send: link CODE",
             hub.public_url()
         )
     }
@@ -209,7 +217,7 @@ async fn link(hub: &Hub, bot: &BotRow, t: &dyn Transport, m: &Inbound, code: &st
     };
     let prefs = effective(&prefs_of(&hub.pool, &principal).await?, "*");
     Ok(Reply::say(format!(
-        "Linked: you are {principal} in concord. You will hear about: {}. Answering from here is {}. Change it in {}/#/settings",
+        "Linked: you are {principal} in concord. You will hear about: {}. Answering from here is {}. Change it in {}/#/me/notifications",
         prefs.events.join(", "),
         if prefs.allow_replies { "on" } else { "off" },
         hub.public_url()
@@ -268,7 +276,7 @@ async fn replies_on(hub: &Hub, principal: &str, ns: &str) -> Result<bool> {
 
 fn replies_off(hub: &Hub) -> Reply {
     Reply::say(format!(
-        "Answering from the messenger is off. Turn it on in concord: {}/#/settings → Messengers",
+        "Answering from the messenger is off. Turn it on in concord: {}/#/me/notifications",
         hub.public_url()
     ))
 }
@@ -369,6 +377,27 @@ async fn execute(hub: &Hub, bot: &BotRow, principal: &str, act: &Act, note: &str
             } else {
                 format!("Sent {task_id} back with your notes.")
             })
+        }
+        Act::Take { ns, task_id, agent } => {
+            let caller = caller_for(hub, principal, &ns).await?;
+            let me = caller.member.clone();
+            let (tid, a) = (task_id.clone(), agent.clone());
+            hub.write_by(&caller, move |op| {
+                Box::pin(async move { ops::offers::take(op, &me, &tid, a.as_deref()).await })
+            })
+            .await?;
+            Ok(match agent {
+                Some(a) => format!("{task_id} went to your model {a}."),
+                None => format!("{task_id} is yours; your coordinating model picks it up."),
+            })
+        }
+        Act::Decline { ns, task_id } => {
+            let caller = caller_for(hub, principal, &ns).await?;
+            let me = caller.member.clone();
+            let tid = task_id.clone();
+            hub.write_by(&caller, move |op| Box::pin(async move { ops::offers::decline(op, &me, &tid, &note).await }))
+                .await?;
+            Ok(format!("Declined {task_id}: it is back in the pool."))
         }
         Act::Secret { ns, request_id, approve } => {
             caller_for(hub, principal, &ns).await?;

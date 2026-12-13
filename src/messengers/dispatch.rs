@@ -242,6 +242,8 @@ struct Subject {
     declined_by: Vec<String>,
     /// The tracker issue of the task: (key, url).
     tracker: Option<(String, String)>,
+    /// Namespace admins, for escalations they can settle (loaded for those events only).
+    admins: Vec<String>,
 }
 
 async fn subject(conn: &mut sqlx::PgConnection, ns: &str, e: &EventRow) -> Result<Subject> {
@@ -254,8 +256,17 @@ async fn subject(conn: &mut sqlx::PgConnection, ns: &str, e: &EventRow) -> Resul
         secret_pending: false,
         declined_by: vec![],
         tracker: None,
+        admins: vec![],
     };
     let entity = e.entity.as_deref();
+    if e.kind == "negotiation.escalated" {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM members WHERE namespace_id = $1 AND active AND role = 'admin'")
+                .bind(ns)
+                .fetch_all(&mut *conn)
+                .await?;
+        s.admins = rows.into_iter().map(|(id,)| id).collect();
+    }
     if e.kind.starts_with("negotiation.") || e.kind == "decision.recorded" {
         if let Some(id) = entity {
             s.negotiation = load_negotiation(&mut *conn, ns, id).await?;
@@ -344,6 +355,18 @@ fn classify(e: &EventRow, s: &Subject, p: &str) -> Option<Note> {
             });
         }
         let mine = n.proposer == p || n.participants.0.iter().any(|x| x == p);
+        // Escalated between others (often AI accounts with no human to ask): admins can settle it.
+        if kind == "negotiation.escalated" && !mine && s.admins.iter().any(|x| x == p) {
+            return Some(Note {
+                category: "attention",
+                actionable: None,
+                extra: format!(
+                    "\nEscalated between {}. As a namespace admin you can settle it in Inbox: apply one round's offer, or keep things as they are.",
+                    n.participants.0.join(", ")
+                ),
+                comment: None,
+            });
+        }
         return other(if mine { "my_tasks" } else { "everything" }).map(|mut note| {
             note.comment = mine.then_some(comment);
             note

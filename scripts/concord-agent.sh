@@ -1,6 +1,7 @@
 #!/bin/sh
-# concord-agent: starts your model's tool (Claude Code, Codex, Gemini CLI, ...) for every task
-# the concord hub hands to that model. Needs only sh and curl.
+# concord-agent: starts your model's tool (Claude Code, Codex, Gemini CLI, ...) whenever the
+# concord hub has something for that model: a task it holds, proposals and reviews waiting for
+# its person, or (for a namespace's planner) the next steps of the plan. Needs only sh and curl.
 #
 #   curl -fsSL __CONCORD_HUB__/agent.sh -o concord-agent && chmod +x concord-agent
 #   CONCORD_TOKEN=<the model's token> ./concord-agent run --dir ~/src/project
@@ -22,7 +23,8 @@ usage() {
   cat <<'EOF'
 Usage: concord-agent run [options]
 
-Waits for tasks handed to one of your models and runs the model's tool for each, one at a time.
+Waits for work for one of your models and runs the model's tool for it, one run at a time:
+tasks it holds, proposals and reviews waiting for you, planning when it is the planner.
 
   --token-file FILE  read the model's token from FILE (default: $CONCORD_TOKEN)
   --dir DIR          work in DIR (default: the current directory)
@@ -86,6 +88,7 @@ api() {
 HOST="$(hostname 2>/dev/null | tr -cd 'A-Za-z0-9._-' | cut -c1-60)"
 CHILD=""
 RUN=""
+HELD=""
 
 tidy() { rm -f "$STATE/curl.cfg" "$STATE/prompt.txt" "$STATE/out.log" "$STATE/next.txt"; rmdir "$STATE" 2>/dev/null; }
 
@@ -124,11 +127,20 @@ while :; do
   fi
   RUN="$(field run_id)"
   case "$RUN" in
-    '') [ "$ONCE" = 1 ] && { log "nothing to do"; tidy; exit 0; }; continue ;;
+    '')
+      why="$(sed -n 's/^held //p' "$STATE/next.txt" | head -n 1)"
+      [ -n "$why" ] && [ "$why" != "$HELD" ] && log "nothing starts: $why"
+      HELD="$why"
+      [ "$ONCE" = 1 ] && { log "nothing to do"; tidy; exit 0; }
+      continue ;;
     *[!0-9]*) tidy; die "unexpected answer from the hub" ;;
   esac
+  HELD=""
+  KIND="$(field kind | tr -cd 'a-z')"
   TASK="$(field task | tr -cd 'A-Za-z0-9._-')"
   NS="$(field namespace | tr -cd 'A-Za-z0-9._-')"
+  WHAT="$TASK"
+  [ -n "$WHAT" ] || WHAT="${KIND:-run}"
   BEAT="$(field beat | tr -cd '0-9')"
   TOOL_CMD="$CMD"
   [ -n "$TOOL_CMD" ] || TOOL_CMD="$(tool_command "$(field tool)" "$(field model)")"
@@ -136,13 +148,13 @@ while :; do
   if [ -z "$TOOL_CMD" ]; then
     printf 'no command to run for tool %s: pass --cmd\n' "$(field tool)" | finish 127
     tidy
-    die "$TASK: this model's tool ($(field tool)) has no headless mode here; pass --cmd \"<command using \$CONCORD_PROMPT>\""
+    die "$WHAT: this model's tool ($(field tool)) has no headless mode here; pass --cmd \"<command using \$CONCORD_PROMPT>\""
   fi
-  log "$TASK ($NS): starting: $TOOL_CMD"
+  log "$WHAT ($NS): starting: $TOOL_CMD"
   (
     cd "$DIR" || exit 126
     CONCORD_PROMPT="$(cat "$STATE/prompt.txt")" CONCORD_PROMPT_FILE="$STATE/prompt.txt" \
-      CONCORD_TASK="$TASK" CONCORD_NAMESPACE="$NS" exec sh -c "$TOOL_CMD" </dev/null
+      CONCORD_TASK="$TASK" CONCORD_NAMESPACE="$NS" CONCORD_RUN_KIND="${KIND:-task}" exec sh -c "$TOOL_CMD" </dev/null
   ) >"$STATE/out.log" 2>&1 &
   CHILD=$!
   waited=0
@@ -153,7 +165,7 @@ while :; do
     waited=0
     answer="$(api "$HUB/api/v1/runner/runs/$RUN/beat" 2>/dev/null)" || continue
     case "$answer" in
-      stop*) log "$TASK: ${answer#stop } - stopping the tool"; stop_child ;;
+      stop*) log "$WHAT: ${answer#stop } - stopping the tool"; stop_child ;;
     esac
   done
   wait "$CHILD"
@@ -161,7 +173,7 @@ while :; do
   CHILD=""
   tail -c 2000 "$STATE/out.log" | finish "$code"
   RUN=""
-  log "$TASK: the tool exited with $code"
+  log "$WHAT: the tool exited with $code"
   if [ "$code" = 127 ]; then
     tail -n 3 "$STATE/out.log" >&2
     tidy

@@ -100,13 +100,29 @@ pub async fn items(gate: &Gate, a: &access::Actor) -> Result<Value, ApiError> {
             offers.push(o);
         }
     }
+    // Escalations among other members (AI accounts often have no human to ask): a namespace
+    // admin can settle them, so they show up for the admins too.
+    let mut escalated = vec![];
+    for n in namespaces.iter().filter(|n| a.can_admin(&n.id)) {
+        let v =
+            ops::negotiate::list(&mut conn, &n.id, &a.principal, None, NegotiationFilter::Escalated, false, 50).await?;
+        for mut neg in v["negotiations"].as_array().cloned().unwrap_or_default() {
+            if neg["you_must_answer"] == json!(true) {
+                continue;
+            }
+            neg["namespace"] = json!(n.id);
+            neg["namespace_name"] = json!(n.name);
+            escalated.push(neg);
+        }
+    }
     let secrets = crate::secrets::pending_for(&mut conn, &a.principal).await?;
     let models = crate::agents::view(&mut conn, &a.principal, None, gate.hub.now()).await?;
     // Open work in one's areas is listed but not counted: only what was given to the person is.
     let given = offers.iter().filter(|o| o["offer"] == "given_to_you").count();
-    let total = negotiations.len() + reviews.len() + secrets.len() + given;
+    let total = negotiations.len() + reviews.len() + secrets.len() + given + escalated.len();
     Ok(json!({
         "negotiations": negotiations,
+        "escalated_to_admins": escalated,
         "reviews": reviews,
         "offers": offers,
         "your_models": models_brief(&models),

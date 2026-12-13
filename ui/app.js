@@ -271,6 +271,7 @@ async function render() {
       if (el) el.textContent = r.total ? String(r.total) : "";
     }).catch(() => {});
     if (first === "ns" && a) page = await namespacePage(a, b || "overview", c);
+    else if (first === "access" && a) page = await modelsPage(a);
     else if (first === "access") page = await accessPage();
     else if (first === "inbox") page = await inboxPage();
     else if (first === "me" && a === "notifications") page = await notificationsPage();
@@ -728,7 +729,9 @@ async function membersTab(id, plan) {
       h("td", { class: "dim" }, m.areas.join(", ")),
       h("td", { class: "num" }, m.active_tasks),
       h("td", { class: "dim" }, ago(m.last_seen_at)),
-      h("td", { class: "num" }, remove));
+      h("td", { class: "num" }, h("div", { class: "row end" },
+        manage && m.id !== state.me.principal ? h("a", { class: "btn btn-quiet btn-sm", href: `#/access/${enc(m.id)}`, title: "Their models, auto-take and limits" }, icon("bot"), "Models") : null,
+        remove)));
   });
   return [
     h("div", { class: "section-head" },
@@ -1044,11 +1047,17 @@ function settingsTab(id, plan) {
   const esc = input({ value: dur(p.escalation_timeout_secs), class: "input mono" });
   const lease = input({ value: dur(p.lease_secs), class: "input mono" });
   const rounds = input({ value: String(p.max_rounds), type: "number", min: "1", max: "20", class: "input mono" });
+  const auto = plan.automation || { planner: null, agents_paused: false };
+  const writers = plan.team.filter((m) => m.role !== "viewer");
+  const planner = select([["", "Nobody"], ...writers.map((m) => [m.id, m.display_name && m.display_name !== m.id ? `${m.display_name} (${m.id})` : m.id])],
+    auto.planner || "", { "aria-label": "Planner" });
+  const paused = h("input", { type: "checkbox", checked: auto.agents_paused });
   const note = h("p", { class: "note" });
   const save = h("button", { class: "btn btn-primary", type: "button" }, "Save");
   save.addEventListener("click", () => busy(save, async () => {
     try {
-      const body = { name: name.value.trim(), turn_timeout: turn.value, escalation_timeout: esc.value, lease: lease.value, max_rounds: Number(rounds.value) };
+      const body = { name: name.value.trim(), turn_timeout: turn.value, escalation_timeout: esc.value, lease: lease.value, max_rounds: Number(rounds.value),
+        planner: planner.value, agents_paused: paused.checked };
       if (goal.value !== plan.goal) body.goal = goal.value;
       await api("PATCH", `/api/v1/namespaces/${enc(id)}`, body);
       await refreshMe();
@@ -1061,6 +1070,10 @@ function settingsTab(id, plan) {
     h("div", { class: "wide" }, field("Goal", goal, "Agents see it in every sync. Changing it here skips the negotiation")),
     field("Time to answer a proposal", turn, "e.g. 30m"), field("Time for humans on escalations", esc, "e.g. 24h"),
     field("Lease on a claimed task", lease, "A silent holder loses the task after this"), field("Rounds per negotiation", rounds),
+    h("h3", { class: "section-title wide" }, "Models working on their own"),
+    field("Planner", planner, "When no task is ready, concord-agent starts this member's coordinating model to plan the next steps toward the goal. Not again until something changes"),
+    h("label", { class: "check" }, paused, h("span", {}, h("span", {}, "Pause every model here"),
+      h("small", { class: "muted" }, "concord-agent starts nothing in this namespace. Runs already going finish"))),
     h("div", { class: "wide row" }, save, note));
 }
 
@@ -1220,7 +1233,9 @@ async function accountDialog(pid, data) {
     }));
     fill(body,
       h("div", { class: "row" }, h("span", { class: "mono muted" }, pp.id), pp.human ? h("span", { class: "dim" }, `works for ${pp.human}`) : null,
-        pp.is_admin ? h("span", { class: "tag" }, icon("shield"), "hub admin") : null, pp.active ? null : h("span", { class: "tag" }, "deactivated")),
+        pp.is_admin ? h("span", { class: "tag" }, icon("shield"), "hub admin") : null, pp.active ? null : h("span", { class: "tag" }, "deactivated"),
+        pp.active ? h("a", { class: "btn btn-sm head-actions", href: isSelf ? "#/me" : `#/access/${enc(pp.id)}`, on: { click: () => dlg.close() } },
+          icon("bot"), "Models and automation") : null),
       h("div", { class: "section" }, h("div", { class: "section-head" }, h("h3", { class: "section-title" }, "Access")), grants,
         !isSelf ? h("div", { class: "row section" }, addNs, addRole, addBtn) : null),
       h("div", { class: "section" }, h("div", { class: "section-head" }, h("h3", { class: "section-title" }, "Tokens")), tokens,
@@ -1299,6 +1314,12 @@ async function inboxPage() {
   if (r.negotiations.length) {
     parts.push(h("section", { class: "section" }, sectionHead(`Proposals to answer · ${r.negotiations.length}`),
       h("div", { class: "inbox-list" }, r.negotiations.map((n) => inboxNegotiation(n)))));
+  }
+  const esc = r.escalated_to_admins || [];
+  if (esc.length) {
+    parts.push(h("section", { class: "section" }, sectionHead(`Escalated in your namespaces · ${esc.length}`),
+      h("p", { class: "dim" }, "Members could not agree on a change that needs a person. As an admin you can apply one round's offer, or keep things as they are"),
+      h("div", { class: "inbox-list" }, esc.map((n) => escalatedCard(n)))));
   }
   if (r.reviews.length) {
     parts.push(h("section", { class: "section" }, sectionHead(`Waiting for your review · ${r.reviews.length}`),
@@ -1382,6 +1403,19 @@ function inboxNegotiation(n) {
     n.rule ? h("div", { class: "rule" }, humanTimes(n.rule)) : null,
     h("div", { class: "row answer" }, reason, answer("Accept", "accept", "btn-primary"), answer("Reject", "reject"),
       n.proposer === state.me.principal ? answer("Withdraw", "withdraw", "btn-quiet") : null));
+}
+
+function escalatedCard(n) {
+  const ns = n.namespace;
+  const offer = n.current_offer || {};
+  return h("article", { class: "card inbox-item" },
+    h("div", { class: "card-head" }, seal(n),
+      h("h4", {}, h("a", { href: `#/ns/${enc(ns)}/negotiations/${enc(n.id)}` }, n.id)),
+      h("span", { class: "dim" }, `${n.namespace_name || ns} · ${n.risk} change from ${n.proposer} · between ${(n.participants || []).join(", ")}`),
+      h("span", { class: "head-actions err" }, "Needs a person")),
+    h("ul", { class: "changes" }, (offer.changes || []).map((c) => h("li", {}, describe(c, n.titles)))),
+    untrustedQuote(offer.note, "note"),
+    resolveControls(n, ns));
 }
 
 function inboxReview(t) {
@@ -1548,21 +1582,27 @@ function toolLine(x) {
   return parts.join(" · ");
 }
 
-async function modelsPage() {
-  const [m, s, cat, auto] = await Promise.all([
-    api("GET", "/api/v1/me/models"), api("GET", "/api/v1/me/settings"), modelCatalog(),
-    api("GET", "/api/v1/me/autotake").catch(() => null),
+async function modelsPage(pid) {
+  const own = !pid || pid === state.me.principal;
+  const base = own ? "/api/v1/me" : `/api/v1/principals/${enc(pid)}`;
+  const [m, s, cat, auto, who] = await Promise.all([
+    api("GET", `${base}/models`), api("GET", `${base}/settings`), modelCatalog(),
+    api("GET", `${base}/autotake`).catch(() => null),
+    own ? null : api("GET", `/api/v1/principals/${enc(pid)}`).then((r) => r.principal).catch(() => null),
   ]);
   const me = state.me;
   const models = m.models.filter((x) => x.active).sort((a, b) => a.priority - b.priority);
   const manage = m.can_manage;
   const toolOf = (x) => cat.find((t) => t.id === (x.tool || "other")) || cat.find((t) => t.id === "other");
   const head = h("header", { class: "page-head" },
-    h("div", {}, h("h1", { class: "page-title" }, "My models"),
-      h("div", { class: "page-sub" }, "One token per tool or subscription. The first model online coordinates: it takes work from the plan and hands parts to the others")),
+    h("div", {}, own ? null : h("a", { class: "back", href: "#/access" }, icon("arrow-left"), "People and tokens"),
+      h("h1", { class: "page-title" }, own ? "My models" : `Models of ${who ? who.display_name : pid}`),
+      h("div", { class: "page-sub" }, own
+        ? "One token per tool or subscription. The first model online coordinates: it takes work from the plan and hands parts to the others"
+        : "An account that works through its models. Set them up here with their automation and limits; it never has to sign in")),
     h("div", { class: "head-actions" },
-      manage && models.length < m.max_models ? h("button", { class: "btn btn-primary", type: "button", on: { click: () => addModelDialog(cat) } }, icon("plus"), "Add a model") : null));
-  const order = async (ids) => { await api("PUT", "/api/v1/me/models/order", { order: ids }); render(); };
+      manage && models.length < m.max_models ? h("button", { class: "btn btn-primary", type: "button", on: { click: () => addModelDialog(cat, base) } }, icon("plus"), "Add a model") : null));
+  const order = async (ids) => { await api("PUT", `${base}/models/order`, { order: ids }); render(); };
   const ids = models.map((x) => x.id);
   const swap = (i, j) => { const c = ids.slice(); [c[i], c[j]] = [c[j], c[i]]; return c; };
   const rows = models.map((x, i) => {
@@ -1582,7 +1622,7 @@ async function modelsPage() {
         act("", () => order(swap(i, i - 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-up", title: "Higher priority" }),
         act("", () => order(swap(i, i + 1)), { cls: "btn-quiet icon-btn", iconName: "arrow-down", title: "Lower priority" }),
         act("Connect", async () => {
-          const conns = await api("GET", "/api/v1/me/connections").catch(() => ({ connections: [] }));
+          const conns = await api("GET", `${base}/connections`).catch(() => ({ connections: [] }));
           openDialog({
             title: `Connect ${x.label || x.id}`, wide: true,
             body: [h("p", { class: "note" }, "Put this model's token where it says <token>. Lost it? New token replaces it"),
@@ -1591,7 +1631,7 @@ async function modelsPage() {
         }, { cls: "btn-quiet", iconName: "link" }),
         act("Run tasks", async () => openDialog({ title: `Run ${x.label || x.id} on your machine`, wide: true, body: runnerPanel(tool, x.model, null) }),
           { cls: "btn-quiet", iconName: "terminal" }),
-        act("Edit", async () => editModelDialog(x, cat), { cls: "btn-quiet", iconName: "pencil" })) : null));
+        act("Edit", async () => editModelDialog(x, cat, base), { cls: "btn-quiet", iconName: "pencil" })) : null));
   });
   // The first row cannot move up, the last cannot move down.
   for (const [i, tr] of rows.entries()) {
@@ -1604,12 +1644,13 @@ async function modelsPage() {
       h("thead", {}, h("tr", {}, h("th", { class: "num" }, "Priority"), h("th", {}, "Model"), h("th", {}, "State"),
         h("th", { class: "num" }, "Active tasks"), h("th", {}, "Last seen"), h("th", {}, ""))),
       h("tbody", {}, rows))
-    : h("div", { class: "empty" }, "No models yet. Add Claude Code, Codex, Gemini CLI or another tool: each gets its own token and works as you");
+    : h("div", { class: "empty" }, own ? "No models yet. Add Claude Code, Codex, Gemini CLI or another tool: each gets its own token and works as you"
+      : "No models yet. Add the tool this account works in: it gets a token for MCP and for concord-agent");
   const timeout = input({ value: dur(s.settings.coordinator_timeout_secs), class: "input mono narrow", "aria-label": "Coordinator timeout" });
   const saveTimeout = act("Save", async () => {
     const v = secs(timeout.value);
     if (!v) throw new Error("Write it like 90s, 10m or 1h");
-    await api("PUT", "/api/v1/me/settings", { coordinator_timeout_secs: v });
+    await api("PUT", `${base}/settings`, { coordinator_timeout_secs: v });
     toast("Saved");
   }, { cls: "btn-primary" });
   const canHuman = me.scope === "human" || me.is_admin;
@@ -1618,17 +1659,39 @@ async function modelsPage() {
     node: h("div", {}, head, h("div", { class: "content" },
       h("section", { class: "section" }, table,
         models.length > 1 ? h("p", { class: "note" }, `Coordinator now: ${m.coordinator || "none online"}. When it is silent for ${dur(m.coordinator_timeout_secs)}, the next model by priority takes over with its tasks`) : null),
-      manage && auto ? autoTakeSection(auto, models) : null,
-      manage ? h("section", { class: "section" }, sectionHead("Hand-over"),
+      manage && auto ? autoTakeSection(auto, models, base) : null,
+      manage ? runnerSection(s.settings, base) : null,
+      manage && models.length > 1 ? h("section", { class: "section" }, sectionHead("Hand-over"),
         h("div", { class: "row align-end" }, field("Coordinator silent for", timeout), saveTimeout),
         h("p", { class: "note" }, "Then the next model by priority becomes the coordinator and takes over its tasks")) : null,
-      manage ? h("section", { class: "section" }, sectionHead("Human token"),
+      manage && own ? h("section", { class: "section" }, sectionHead("Human token"),
         h("p", { class: "dim" }, "A token only you hold: it signs in here and approves secret changes your models ask for. It never opens MCP, so no model can use it"),
         canHuman ? h("div", { class: "row" }, humanLabel, act("Issue a human token", async () => {
           const r = await api("POST", "/api/v1/me/tokens", { label: humanLabel.value.trim() });
           openDialog({ title: "Your human token", body: humanCard(me.display_name, r.token) });
         }, { iconName: "shield" })) : h("p", { class: "note" }, "Ask a hub admin for your first one (People and tokens → your account → Issue a human token)")) : null)),
   };
+}
+
+// How concord-agent starts the account's models: what for, how often, or not at all.
+function runnerSection(st, base) {
+  const attention = h("input", { type: "checkbox", checked: st.runner_attention });
+  const paused = h("input", { type: "checkbox", checked: st.runner_paused });
+  const max = input({ type: "number", min: 1, max: 500, value: st.max_runs_per_day, class: "input narrow", "aria-label": "Starts a day" });
+  const save = act("Save", async () => {
+    await api("PUT", `${base}/settings`, { runner_attention: attention.checked, runner_paused: paused.checked, max_runs_per_day: Number(max.value) || 40 });
+    toast("Saved");
+    render();
+  }, { cls: "btn-primary" });
+  return h("section", { class: "section" },
+    sectionHead("Running", st.runner_paused ? h("span", { class: "tag" }, icon("circle-slash"), "paused") : null),
+    h("p", { class: "dim" }, "How concord-agent starts these models on a machine: for the tasks they hold, and for what waits for this account"),
+    h("div", { class: "check-list" },
+      h("label", { class: "check" }, attention, h("span", {}, h("span", {}, "Also answer proposals, review others' work and read messages"),
+        h("small", { class: "muted" }, "The coordinating model is started for them. Each proposal or review starts it at most twice, each message once"))),
+      h("label", { class: "check" }, paused, h("span", {}, h("span", {}, "Pause"),
+        h("small", { class: "muted" }, "Nothing new starts. Runs already going finish")))),
+    h("div", { class: "row align-end section" }, field("Starts a day, per model", max), save));
 }
 
 // Token, connect snippets and the runner, right after a token is issued.
@@ -1679,7 +1742,7 @@ function modelField(tool, value) {
   return { node: box, value: () => (pick.value === "__other" ? text.value.trim() : pick.value) };
 }
 
-function addModelDialog(cat) {
+function addModelDialog(cat, base = "/api/v1/me") {
   let tool = cat[0];
   const label = input({ placeholder: "optional: e.g. Claude (work)" });
   const modelBox = h("div", {});
@@ -1700,7 +1763,7 @@ function addModelDialog(cat) {
         try {
           const body = { tool: tool.id, model: model.value(), label: label.value.trim() };
           if (id.value.trim()) body.id = id.value.trim();
-          const r = await api("POST", "/api/v1/me/models", body);
+          const r = await api("POST", `${base}/models`, body);
           dlg.dlg.querySelector("h2").textContent = `${r.model.label || r.model.id} is ready`;
           dlg.body.replaceChildren(tokenResult(tool, r.model, r));
           dlg.dlg.querySelector(".dlg-foot").replaceChildren(h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done"));
@@ -1711,7 +1774,7 @@ function addModelDialog(cat) {
   });
 }
 
-function editModelDialog(x, cat) {
+function editModelDialog(x, cat, base = "/api/v1/me") {
   let tool = cat.find((t) => t.id === (x.tool || "other")) || cat[cat.length - 1];
   const label = input({ value: x.label || "" });
   const modelBox = h("div", {});
@@ -1727,13 +1790,13 @@ function editModelDialog(x, cat) {
     actions: (close) => [
       act("Remove", async () => {
         if (!confirm(`Remove ${x.id}? Its token stops working and its tasks go to your coordinating model`)) return;
-        await api("DELETE", `/api/v1/me/models/${enc(x.id)}`);
+        await api("DELETE", `${base}/models/${enc(x.id)}`);
         close();
         render();
       }, { cls: "btn-quiet btn-danger", iconName: "trash-2" }),
       act("New token", async () => {
         if (!confirm(`Replace the token of ${x.id}? The old one stops working right away`)) return;
-        const r = await api("POST", `/api/v1/me/models/${enc(x.id)}/token`);
+        const r = await api("POST", `${base}/models/${enc(x.id)}/token`);
         dlg.dlg.querySelector("h2").textContent = `New token for ${x.label || x.id}`;
         dlg.body.replaceChildren(tokenResult(tool, x, r));
         dlg.dlg.querySelector(".dlg-foot").replaceChildren(h("button", { class: "btn btn-primary", type: "button", on: { click: () => { close(); render(); } } }, "Done"));
@@ -1741,7 +1804,7 @@ function editModelDialog(x, cat) {
       h("span", { class: "grow" }),
       h("button", { class: "btn btn-quiet", type: "button", on: { click: close } }, "Cancel"),
       act("Save", async () => {
-        await api("PATCH", `/api/v1/me/models/${enc(x.id)}`, { label: label.value.trim(), tool: tool.id, model: model.value() });
+        await api("PATCH", `${base}/models/${enc(x.id)}`, { label: label.value.trim(), tool: tool.id, model: model.value() });
         close();
         render();
       }, { cls: "btn-primary" }),
@@ -1753,7 +1816,7 @@ function editModelDialog(x, cat) {
 
 const PRIORITIES = [["p0", "p0 only"], ["p1", "p1 and higher"], ["p2", "p2 and higher"], ["p3", "Any priority"]];
 
-function autoTakeForm(rule, auto, models, ns) {
+function autoTakeForm(rule, auto, models, ns, base = "/api/v1/me") {
   const on = h("input", { type: "checkbox", checked: rule.enabled });
   const sources = auto.sources.map((x) => [x.id, h("input", { type: "checkbox", checked: rule.sources.includes(x.id) }), x.label]);
   const kinds = auto.kinds.map((k) => [k, h("input", { type: "checkbox", checked: rule.kinds.includes(k) })]);
@@ -1761,7 +1824,7 @@ function autoTakeForm(rule, auto, models, ns) {
   const target = select([["", "Auto: the coordinating model"], ...models.map((x) => [x.id, x.label || x.id])], rule.target, { "aria-label": "Model" });
   const max = input({ type: "number", min: 1, max: 20, value: rule.max_active, class: "input narrow", "aria-label": "At most" });
   const save = act("Save", async () => {
-    await api("PUT", "/api/v1/me/autotake", {
+    await api("PUT", `${base}/autotake`, {
       namespace: ns, enabled: on.checked,
       sources: sources.filter(([, b]) => b.checked).map(([id]) => id),
       kinds: kinds.filter(([, b]) => b.checked).map(([k]) => k),
@@ -1781,16 +1844,16 @@ function autoTakeForm(rule, auto, models, ns) {
     h("div", { class: "row" }, save));
 }
 
-function autoTakeSection(auto, models) {
+function autoTakeSection(auto, models, base = "/api/v1/me") {
   const overrides = auto.namespaces.map((o) => {
     const name = (auto.your_namespaces.find((n) => n.id === o.namespace) || { name: o.namespace }).name;
     return h("div", { class: "card" },
       h("div", { class: "card-head" }, h("h4", {}, name), h("span", { class: "mono muted" }, o.namespace),
         h("span", { class: "head-actions" }, act("Use the default", async () => {
-          await api("PUT", "/api/v1/me/autotake", { namespace: o.namespace, reset: true });
+          await api("PUT", `${base}/autotake`, { namespace: o.namespace, reset: true });
           render();
         }, { cls: "btn-quiet" }))),
-      autoTakeForm(o, auto, models, o.namespace));
+      autoTakeForm(o, auto, models, o.namespace, base));
   });
   const free = auto.your_namespaces.filter((n) => !auto.namespaces.some((o) => o.namespace === n.id));
   const addNs = free.length ? select(free.map((n) => [n.id, n.name]), free[0].id, { "aria-label": "Namespace" }) : null;
@@ -1799,10 +1862,10 @@ function autoTakeSection(auto, models) {
     sectionHead("Auto-take",
       addNs ? [addNs, act("Rule for a namespace", async () => {
         fill(addBox, h("div", { class: "card" }, h("div", { class: "card-head" }, h("h4", {}, addNs.selectedOptions[0].textContent)),
-          autoTakeForm({ ...auto.default, enabled: true }, auto, models, addNs.value)));
+          autoTakeForm({ ...auto.default, enabled: true }, auto, models, addNs.value, base)));
       }, { iconName: "plus" })] : null),
     h("p", { class: "dim" }, "Off by default. When on, concord takes matching tasks for you and gives them to a model; with concord-agent running, the model starts on them by itself"),
-    h("div", { class: "card" }, autoTakeForm(auto.default, auto, models, "*")),
+    h("div", { class: "card" }, autoTakeForm(auto.default, auto, models, "*", base)),
     h("div", { class: "cards one" }, overrides), addBox);
 }
 

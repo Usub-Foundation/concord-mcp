@@ -42,22 +42,59 @@ pub struct AgentRow {
     pub created_at: OffsetDateTime,
 }
 
+/// How many times concord-agent may start one model a day, unless the person says otherwise.
+pub const DEFAULT_MAX_RUNS_PER_DAY: i64 = 40;
+
 fn default_timeout() -> i64 {
     DEFAULT_COORDINATOR_TIMEOUT_SECS
 }
+fn default_max_runs() -> i64 {
+    DEFAULT_MAX_RUNS_PER_DAY
+}
+fn yes() -> bool {
+    true
+}
 
-/// Settings a person keeps for themselves.
+/// Settings a person keeps for themselves (or an admin keeps for an AI account).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersonSettings {
     /// A coordinator silent this long hands its role (and its tasks) to the next model.
     #[serde(default = "default_timeout")]
     pub coordinator_timeout_secs: i64,
+    /// concord-agent starts none of the person's models while this is on.
+    #[serde(default)]
+    pub runner_paused: bool,
+    /// concord-agent starts each model at most this many times a day.
+    #[serde(default = "default_max_runs")]
+    pub max_runs_per_day: i64,
+    /// concord-agent also starts the coordinating model when proposals wait for an answer,
+    /// someone's work waits for review or a message comes to the person.
+    #[serde(default = "yes")]
+    pub runner_attention: bool,
 }
 
 impl Default for PersonSettings {
     fn default() -> Self {
-        PersonSettings { coordinator_timeout_secs: DEFAULT_COORDINATOR_TIMEOUT_SECS }
+        PersonSettings {
+            coordinator_timeout_secs: DEFAULT_COORDINATOR_TIMEOUT_SECS,
+            runner_paused: false,
+            max_runs_per_day: DEFAULT_MAX_RUNS_PER_DAY,
+            runner_attention: true,
+        }
     }
+}
+
+/// A change to some of the settings; fields left out keep their value.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SettingsPatch {
+    #[serde(default)]
+    pub coordinator_timeout_secs: Option<i64>,
+    #[serde(default)]
+    pub runner_paused: Option<bool>,
+    #[serde(default)]
+    pub max_runs_per_day: Option<i64>,
+    #[serde(default)]
+    pub runner_attention: Option<bool>,
 }
 
 /// The role of one caller among its person's models.
@@ -96,8 +133,22 @@ pub async fn settings(conn: &mut PgConnection, principal: &str) -> Result<Person
     Ok(row.and_then(|(v,)| serde_json::from_value(v.0).ok()).unwrap_or_default())
 }
 
-pub async fn set_settings(hub: &Hub, principal: &str, s: &PersonSettings) -> Result<PersonSettings> {
-    let s = PersonSettings { coordinator_timeout_secs: s.coordinator_timeout_secs.clamp(60, 7 * 86400) };
+pub async fn set_settings(hub: &Hub, principal: &str, p: &SettingsPatch) -> Result<PersonSettings> {
+    let mut conn = hub.pool.acquire().await?;
+    let mut s = settings(&mut conn, principal).await?;
+    drop(conn);
+    if let Some(v) = p.coordinator_timeout_secs {
+        s.coordinator_timeout_secs = v.clamp(60, 7 * 86400);
+    }
+    if let Some(v) = p.runner_paused {
+        s.runner_paused = v;
+    }
+    if let Some(v) = p.max_runs_per_day {
+        s.max_runs_per_day = v.clamp(1, 500);
+    }
+    if let Some(v) = p.runner_attention {
+        s.runner_attention = v;
+    }
     sqlx::query("UPDATE principals SET settings = settings || $2 WHERE id = $1")
         .bind(principal)
         .bind(sqlx::types::Json(serde_json::to_value(&s)?))

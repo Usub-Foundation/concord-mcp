@@ -133,6 +133,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .page-title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 500; }
 .page-sub { color: var(--muted); font-size: 13px; }
+.back { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; text-decoration: none; margin-bottom: 4px; }
+.back:hover { color: var(--text); }
 .head-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 .content { padding: 24px 32px 64px; max-width: 1440px; }
 .section { margin-top: 32px; }

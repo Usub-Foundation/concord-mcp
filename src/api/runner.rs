@@ -1,7 +1,8 @@
 //! For `concord-agent run` on a person's machine (with one model's token), and the script itself.
 //!
 //! The script has only sh and curl, so with `Accept: text/plain` the answers are plain text:
-//! `next` gives "key value" lines, an empty line and the prompt; `beat` gives "continue" or
+//! `next` gives "key value" lines, an empty line and the prompt (or "none", and "held <why>"
+//! when the model is paused or out of starts for the day); `beat` gives "continue" or
 //! "stop <reason>". `finish` takes the exit code in the query and the output's tail as the body.
 
 use std::sync::Arc;
@@ -65,17 +66,34 @@ async fn next(
     Query(q): Query<NextQuery>,
 ) -> Result<Response, ApiError> {
     let agent = model_of(&a)?;
+    // A model given access to a namespace may never have opened MCP there: make its person a
+    // member, so work, proposals and reviews in that namespace reach it. (Cached per namespace.)
+    for n in crate::access::namespaces_of(&gate.hub.pool, &a).await? {
+        let granted = a.grants.iter().any(|g| g.namespace == n.id || g.namespace == crate::access::ALL);
+        if granted && n.role.can_write() {
+            gate.enter(&a, &n.id).await.ok();
+        }
+    }
     let b = NextBody { wait_secs: q.wait, host: q.host.unwrap_or_default() };
     let v = runner::next(&gate.hub, &a.principal, &agent, b).await?;
     if !wants_text(&headers) {
         return Ok(Json(v).into_response());
     }
     if v["run_id"].is_null() {
-        return Ok(text("none\n".into()));
+        return Ok(text(match v["held"].as_str() {
+            Some(why) => format!("none\nheld {}\n", why.replace('\n', " ")),
+            None => "none\n".into(),
+        }));
     }
-    let line = |k: &str, v: &Value| format!("{k} {}\n", v.as_str().map(String::from).unwrap_or_else(|| v.to_string()));
+    let line = |k: &str, v: &Value| {
+        format!(
+            "{k} {}\n",
+            if v.is_null() { String::new() } else { v.as_str().map(String::from).unwrap_or_else(|| v.to_string()) }
+        )
+    };
     let mut out = String::new();
     out.push_str(&line("run_id", &v["run_id"]));
+    out.push_str(&line("kind", &v["kind"]));
     out.push_str(&line("task", &v["task"]["id"]));
     out.push_str(&line("namespace", &v["namespace"]));
     out.push_str(&line("attempt", &v["attempt"]));

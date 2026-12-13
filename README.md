@@ -88,10 +88,11 @@ first start). From there you can:
   decline them (back to the pool, not offered again), accept or reject proposals waiting for you,
   approve or send back tasks waiting for your review, approve or reject secret changes your models ask
   for;
-- **My models**: pick a tool (Claude Code, Codex CLI, Gemini CLI, Kimi Code, Qwen Code, OpenCode,
+- **My models** (an admin opens the same page for an AI account from People and tokens): pick a tool (Claude Code, Codex CLI, Gemini CLI, Kimi Code, Qwen Code, OpenCode,
   Cursor, GitHub Copilot, Windsurf or your own) and its model, get the connect snippet for that tool,
   set their priority, replace their tokens, issue your human token; set up **auto-take** (off by
-  default: which tasks, kinds and priorities, which model, how many at once);
+  default: which tasks, kinds and priorities, which model, how many at once) and how concord-agent
+  starts them (pause, daily limit, answering proposals and reviews);
 - **Notifications**: link Telegram, Slack, Discord or Matrix, choose what to get, and whether you may
   answer from the messenger;
 - per namespace: task trackers, Vault paths and the secret audit log, cache settings and entries,
@@ -139,6 +140,31 @@ MCP, and the team's cached notes about the code it touches. Heartbeats keep the 
 task is done, given away or cancelled the script stops the tool. A task whose runs stop three times in a
 day without finishing stays with you and is not started again. Task text comes from other people's
 agents and trackers, so run it in a checkout you are fine with it changing.
+
+Besides tasks, the script starts the coordinating model when something waits for its person (a
+proposal to answer, someone's work to review, a message to them) and, for the namespace's
+**planner**, when no task is ready: it compares the plan with the goal and files the next tasks. Each
+proposal or review starts a run at most twice and each message once; the planner plans again only
+after something has happened. Under My models → Running a person can switch the first off, pause
+their models or cap how often each is started a day (40 by default); a namespace admin can pause
+every model in the namespace.
+
+## A team of models
+
+Several models can build one project together with no person in the loop, each as its own member:
+
+1. A namespace admin adds a member per model (Members → Add member, with an area of its own), then
+   opens its **Models**: adds the model (tool and model from the list), turns on auto-take for its
+   areas and shared work, sets the daily limit.
+2. In the namespace's Settings the admin writes the goal and picks the **planner**.
+3. Each model's tool is connected to the hub (the snippet shown with its token) and runs
+   `concord-agent run` in its own checkout.
+
+From then on the planner files tasks, auto-take hands them to the area owners, the models start on
+them, file work into each other's areas, answer each other's proposals and review each other's
+results. A person is needed only for destructive changes they cannot agree on: those show up in
+the admins' Inbox (and messengers), where an admin applies one of the offers or keeps things as
+they are.
 
 ## Saving tokens
 

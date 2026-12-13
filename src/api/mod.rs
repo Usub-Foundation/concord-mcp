@@ -310,6 +310,8 @@ async fn get_namespace(State(gate): State<Arc<Gate>>, Auth(a): Auth, Path(ns): P
     let mut v = ops::plan::cached(&gate.hub, &ns, false, false).await?;
     v["your_role"] = json!(a.role_in(&ns));
     v["mcp_url"] = json!(format!("{}/mcp/{}", gate.hub.public_url(), ns));
+    let mut conn = gate.hub.pool.acquire().await?;
+    v["automation"] = json!(crate::runner::team_settings(&mut conn, &ns).await?);
     Ok(Json(v))
 }
 
@@ -327,6 +329,12 @@ struct PatchNamespace {
     escalation_timeout: Option<String>,
     #[serde(default)]
     lease: Option<String>,
+    /// The member whose models plan when the plan runs dry ("" = nobody).
+    #[serde(default)]
+    planner: Option<String>,
+    /// Start no model in this namespace.
+    #[serde(default)]
+    agents_paused: Option<bool>,
 }
 
 async fn patch_namespace(
@@ -336,6 +344,9 @@ async fn patch_namespace(
     Json(b): Json<PatchNamespace>,
 ) -> ApiResult {
     need_admin(&a, &ns)?;
+    if b.planner.is_some() || b.agents_paused.is_some() {
+        crate::runner::set_team_settings(&gate.hub, &ns, b.planner.clone().map(Some), b.agents_paused).await?;
+    }
     let secs = |v: &Option<String>| -> Result<Option<i64>, ApiError> {
         match v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => Ok(Some(parse_duration(s).map_err(|e| ApiError(HubError::invalid(e)))?.whole_seconds())),
